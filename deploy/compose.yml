@@ -1,0 +1,31 @@
+# Kollifactory for one project, behind a proxy that speaks HTTPS.
+#
+#   cp .env.example .env      # and fill it in
+#   docker compose up -d --build
+#
+# Only the proxy publishes ports. The factory's own port is reachable from the proxy alone.
+services:
+  factory:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    stop_grace_period: 45s        # time for the runner to end its agents and release its lease
+    volumes:
+      - work:/work                # the clone, factory/jobs/, the worktrees: a local volume, not a network share
+      - claude:/home/factory/.claude
+
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [factory]
+    ports: ["80:80", "443:443"]
+    environment:
+      KOLLIFACTORY_DOMAIN: ${KOLLIFACTORY_DOMAIN:?set KOLLIFACTORY_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+volumes:
+  work:
+  claude:
+  caddy:

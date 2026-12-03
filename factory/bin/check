@@ -2,7 +2,8 @@
 """Is Kollifactory set up correctly in this project? Read-only: changes nothing.
 
 Usage:
-  check                 check config, credentials, Jira, git/GitHub and the project's files
+  check                 check config, budgets, triggers, the server, Claude Code, credentials, Jira,
+                        git/GitHub and the project's files
   check --run-checks    also run factory/checks.sh on the current checkout (can be slow)
 
 Prints one line per check: `ok`, `warn` (works, but worth knowing) or `FAIL`
@@ -10,16 +11,18 @@ Prints one line per check: `ok`, `warn` (works, but worth knowing) or `FAIL`
 Exits 1 when anything FAILs.
 """
 
+import copy
 import importlib.machinery
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
-FACTORY = REPO / "factory"
+sys.dont_write_bytecode = True  # no __pycache__ beside the scripts
+from common import DEFAULTS, FACTORY, REPO, SECRET_NAMES, load_env, merge  # noqa: E402
+
 AGENTS = ["intake", "spec-writer", "builder", "reviewer-code", "reviewer-security",
           "reviewer-ux", "reviewer-ui", "approver"]
 SKILLS = ["kollifactory", "init-kollifactory", "check-kollifactory"]
@@ -74,6 +77,10 @@ def check_config():
         bad(f'mode is "{mode}"', 'set "mode" to "remote" or "local" in factory/config.json')
     if sys.version_info < (3, 9):
         bad(f"python3 is {sys.version.split()[0]}", "install Python 3.9 or later")
+    config = merge(copy.deepcopy(DEFAULTS), config)
+    publish = config["publish"]
+    ok(f"publish limits: at most {publish['max_changed_files']} changed files and {publish['max_file_bytes']} bytes "
+       f"per file; forbidden paths: {', '.join(config['forbidden_paths']) or 'none'}")
     return config
 
 
@@ -81,7 +88,9 @@ def check_files(config, run_checks):
     section("Project files")
     gone = [f".claude/agents/{a}.md" for a in AGENTS if not (REPO / ".claude/agents" / f"{a}.md").exists()]
     gone += [f".claude/skills/{s}/SKILL.md" for s in SKILLS if not (REPO / ".claude/skills" / s / "SKILL.md").exists()]
-    gone += [f"factory/bin/{b}" for b in ("job", "gate", "route", "with-env") if not (FACTORY / "bin" / b).exists()]
+    gone += [f"factory/bin/{b}" for b in ("run", "serve", "job", "gate", "route", "common.py") if not (FACTORY / "bin" / b).exists()]
+    if not (FACTORY / "agent-settings.json").exists():
+        gone.append("factory/agent-settings.json")
     if gone:
         bad(f"missing: {', '.join(gone)}", "copy them from the Kollifactory reference folder (see INSTALL.md)")
     else:
@@ -121,6 +130,81 @@ def check_files(config, run_checks):
     else:
         ok(".gitignore covers factory/jobs/, .worktrees/ and .env")
     return True
+
+
+def check_settings(config):
+    """Budgets, triggers and the server: values that would only fail later, when nobody is watching."""
+    section("Budgets, triggers and the server")
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+
+    def amount(key, unset):
+        value = config["budget"][key]
+        if value is None:
+            ok(unset)
+        elif number(value) and value > 0:
+            ok(f"budget.{key} is ${value:.2f}")
+        else:
+            bad(f"budget.{key} is {value!r}", "set it to a number of dollars above zero, or null for no limit")
+
+    amount("per_job_usd", "budget.per_job_usd is null: a job has no spending limit")
+    amount("per_day_usd", "budget.per_day_usd is null: no daily limit across jobs")
+    for path, least in (("ci.poll_seconds", 0), ("ci.timeout_minutes", 0), ("agents.timeout_minutes", 0)):
+        group, key = path.split(".")
+        value = config[group][key]
+        if not number(value) or value <= least:
+            bad(f"{path} is {value!r}", "set it to a number above zero")
+    for path in ("ci.grace_seconds", "pr_feedback.quiet_minutes", "pr_feedback.max_auto_rounds"):
+        group, key = path.split(".")
+        value = config[group][key]
+        if not number(value) or value < 0:
+            bad(f"{path} is {value!r}", "set it to zero or a number above zero")
+    minutes = config["triggers"]["schedule_minutes"]
+    if minutes is None:
+        ok("no schedule: a run starts when you, a webhook or the dashboard starts one")
+    elif number(minutes) and minutes > 0:
+        ok(f"the server starts a run every {minutes} minute(s)")
+    else:
+        bad(f"triggers.schedule_minutes is {minutes!r}", "set it to a number of minutes above zero, or null for no schedule")
+    leaked = [n for n in config["env_passthrough"] if n in SECRET_NAMES]
+    if leaked:
+        warn(f"env_passthrough lists {', '.join(leaked)}, which agents and checks must never see; it is ignored",
+             "remove it from env_passthrough in factory/config.json")
+
+    token = os.environ.get("KOLLIFACTORY_TOKEN") or ""
+    host = config["server"]["host"]
+    if host in ("127.0.0.1", "localhost", "::1"):
+        ok(f"the dashboard listens on {host}: this machine only" + (", with the operator token" if token else ""))
+    elif token:
+        ok(f"the dashboard listens on {host} and requires the operator token")
+    else:
+        bad(f"server.host is {host}, but there is no operator token, so the server will refuse to start",
+            "set KOLLIFACTORY_TOKEN in the environment or .env (openssl rand -hex 32), or set server.host to 127.0.0.1")
+    if token and len(token) < 16:
+        warn("KOLLIFACTORY_TOKEN is short enough to guess", "use a long random one: openssl rand -hex 32")
+    for source in ("GITHUB", "JIRA"):
+        if os.environ.get(f"KOLLIFACTORY_{source}_WEBHOOK_SECRET"):
+            ok(f"the {source.title()} webhook accepts signed deliveries at /hooks/{source.lower()}")
+        else:
+            ok(f"the {source.title()} webhook is off: no KOLLIFACTORY_{source}_WEBHOOK_SECRET")
+
+
+NEEDS_CLAUDE = (2, 1, 334)  # the first version the runner's flags were verified on
+
+
+def check_claude():
+    section("Claude Code")
+    if not shutil.which("claude"):
+        bad("the `claude` command is not on PATH", "install Claude Code: https://claude.com/claude-code")
+        return
+    code, out = sh("claude", "--version")
+    found = [int(n) for n in out.split()[0].split(".")[:3]] if code == 0 and out[:1].isdigit() else None
+    want = ".".join(str(n) for n in NEEDS_CLAUDE)
+    if found is None:
+        bad(f"`claude --version` failed: {out[:120]}", "reinstall Claude Code")
+    elif tuple(found) < NEEDS_CLAUDE:
+        bad(f"Claude Code is {out.split()[0]}; the runner needs {want} or later", "run `claude update`")
+    else:
+        ok(f"Claude Code {out.split()[0]} can run the factory's agents headless")
 
 
 def check_git(config):
@@ -228,8 +312,11 @@ def main(argv):
         print(f"check: bad arguments: {' '.join(argv)}\n\n{__doc__.strip()}", file=sys.stderr)
         return 2
     print(f"Kollifactory check: {REPO}")
+    load_env()
     config = check_config()
     if config:
+        check_settings(config)
+        check_claude()
         if check_files(config, "--run-checks" in argv):
             check_git(config)
         check_jira(config)

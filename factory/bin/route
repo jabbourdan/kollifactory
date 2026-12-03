@@ -11,10 +11,9 @@ in job.json with `job agents`. Prints the agent set.
 import json
 import subprocess
 import sys
-from pathlib import Path
 
-FACTORY = Path(__file__).resolve().parents[1]
-CONFIG = json.loads((FACTORY / "config.json").read_text())
+sys.dont_write_bytecode = True  # no __pycache__ beside the scripts
+from common import CONFIG, FACTORY  # noqa: E402
 
 
 def die(msg):

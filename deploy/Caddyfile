@@ -1,0 +1,8 @@
+# HTTPS in front of the factory. Caddy gets and renews the certificate for a real domain by itself;
+# with KOLLIFACTORY_DOMAIN=localhost it uses a local one.
+{$KOLLIFACTORY_DOMAIN} {
+	reverse_proxy factory:8765 {
+		# The dashboard's live stream must not be held back.
+		flush_interval -1
+	}
+}

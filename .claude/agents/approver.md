@@ -59,6 +59,12 @@ Tailor these lists to the project: what must a human always see here?
 
 ```markdown
 APPROVE | ESCALATE
+CONFIDENCE: high | medium | low
+RISK: low | medium | high | <one sentence: what could break, and how badly>
+PERFORMANCE: low | medium | high | <one sentence>
+SECURITY: low | medium | high | <one sentence>
+DRIFT: low | medium | high | <one sentence: how far the change strays from the spec and intake's Scope>
+REVERSIBILITY: low | medium | high | <one sentence: how hard it is to undo once merged>
 
 ## Summary
 - 3 to 5 short bullets: what happened in this step and why
@@ -77,7 +83,20 @@ files to look at.
 `## Summary` comes right after the header: 3 to 5 short bullets a human can
 skim on the dashboard. The detail goes in the sections below it.
 
-The first line must be exactly `APPROVE` or `ESCALATE`. On ESCALATE, the
-factory posts everything below it as a comment on the PR.
+The first line must be exactly `APPROVE` or `ESCALATE`. The six lines after it
+are your merge-confidence assessment, and the factory refuses a decision that
+lacks any of them, on ESCALATE too:
+
+- `CONFIDENCE` is how sure you are that this change is safe to merge as it is.
+- Each of the five dimensions is a level of **concern**, then ` | `, then one
+  plain sentence that says why. `low` means you looked and found nothing to
+  worry about. Rate what you saw in the diff, not what the build claims.
+- Write each on one line, with no blank line until all six are there.
+- An APPROVE with any dimension rated `high`, or with `CONFIDENCE: low`, does
+  not stand: the factory sends the job to a person. If that is your honest
+  assessment, write ESCALATE and say what you need in `## For the human`.
+
+The factory posts the assessment and everything below it on the PR, and
+publishes it as the `kollifactory/merge-confidence` commit status.
 
 When you're done, reply with one line: the first line of decision.md.

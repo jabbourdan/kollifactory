@@ -1,4 +1,10 @@
 APPROVE
+CONFIDENCE: high
+RISK: low | One pure function and one test file; nothing else calls it yet.
+PERFORMANCE: low | A single subtraction, no loops or I/O.
+SECURITY: low | No input reaches a shell, a query or a file path.
+DRIFT: low | The diff is exactly the function and the test the issue asks for.
+REVERSIBILITY: low | Reverting the merge removes both files' changes cleanly.
 
 ## Summary
 - Approved: the change does exactly what issue #1 asks

@@ -1,0 +1,738 @@
+#!/usr/bin/env python3
+"""The runner: works every queued ticket through the pipeline, then exits.
+
+Usage:
+  run [KEY] [--local|--remote] [--trigger NAME]   every open `kollifactory` ticket, or just KEY
+  run --stop                                      stop the active runner; jobs stay resumable
+  run --status                                    is a runner active?
+
+The pipeline is code, not a prompt. For each job the runner reads the stage in
+job.json, the first line of the file the last agent wrote and the exit code of
+the last script, and from those alone picks the next step. It starts each agent
+as its own headless Claude Code process (`claude -p --agent <name>`), saves
+what the agent prints in the job folder, and records every start and finish in
+the job's event log. Every change of state still goes through factory/bin/job.
+
+Only one runner works on a checkout at a time: it holds a lock on
+factory/jobs/.run.lock for as long as it lives. A second `run` leaves a note
+for the first to look for new work, and exits. If a runner dies, the lock dies
+with it, and the next run picks every job up from its stage.
+"""
+
+import fcntl
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # no __pycache__ beside the scripts
+from common import (BIN, CONFIG, FACTORY, JOBS, LOCK, REPO, active_runner, child_env, daily_budget_left,  # noqa: E402
+                    event, holder, job_cost, load_env, now, read_events, redact)
+
+AGAIN = JOBS / ".run.again"      # "look for new work before you exit", left by a trigger that found the lock held
+PIDS = JOBS / ".run.pids"        # process groups of the children, so a later runner can clear out orphans
+SETTINGS = FACTORY / "agent-settings.json"
+DONE_FOR_NOW = {"ready", "merged", "rejected", "needs-info", "needs-human"}
+POLL = 0.2
+WAIT, AGAIN_NOW = "wait", "again"
+RESUMING = (" You are resuming this job: read build.md and `git log` in the worktree to see how far the "
+            "last builder got.")
+
+
+def die(msg, code=1):
+    print(f"run: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def script(name, *args, stdin=None):
+    """Run a factory script to the end. Returns (exit code, output)."""
+    res = subprocess.run([str(BIN / name), *args], input=stdin, capture_output=True, text=True,
+                         env=dict(os.environ, KOLLIFACTORY_SOURCE="runner"))
+    return res.returncode, (res.stdout + res.stderr).strip()
+
+
+def load(job_id):
+    return json.loads((JOBS / job_id / "job.json").read_text())
+
+
+def first_line(path):
+    return path.read_text().split("\n", 1)[0].strip() if path.exists() else None
+
+
+def stop_group(pid, sig=signal.SIGTERM):
+    try:
+        os.killpg(pid, sig)
+    except OSError:
+        pass
+
+
+class Child:
+    """A process the runner waits for: an agent, or a slow script (the gate, `job ready`)."""
+
+    def __init__(self, job_id, kind, proc):
+        self.job_id, self.kind, self.proc = job_id, kind, proc
+        self.started = time.time()
+        self.output = ""
+        self.deadline = None
+        self.timed_out = False
+        self.pump = None
+
+    def finished(self):
+        if self.proc.poll() is None:
+            return False
+        if self.pump:
+            self.pump.join()
+        return True
+
+
+class Agent(Child):
+    def __init__(self, job_id, proc, **facts):
+        super().__init__(job_id, "agent", proc)
+        self.result = None  # the stream's final `result` line
+        self.__dict__.update(facts)  # name, round, attempt, model, expect, fresh, session, resumed, retried, prompt
+
+
+class Runner:
+    def __init__(self, key, mode, trigger):
+        self.key, self.mode, self.trigger = key, mode, trigger
+        self.children = []
+        self.results = {}       # (job id, kind) -> (exit code, output) of a finished script child
+        self.touched = []       # job ids this run worked on, in order
+        self.dirty = True       # the queue should be read again
+        self.stopping = False
+        self.most_jobs = 0
+        self.agents_run = 0
+        self.ci_due = {}        # job id -> when to look at its PR's checks again
+        self.feedback_due = {}  # job id -> when its PR's review comments have stopped arriving
+
+    # ---- the loop ----------------------------------------------------------
+
+    def run(self):
+        started = time.time()
+        event(None, "run.started", trigger=self.trigger, pid=os.getpid(), ticket=self.key)
+        reason = "done"
+        while True:
+            if self.stopping:
+                self.stop_children()
+                reason = "stopped"
+                break
+            self.reap()
+            if AGAIN.exists():
+                AGAIN.unlink()
+                self.dirty = True
+            if self.dirty:
+                self.refill()
+            for job_id, due in list(self.ci_due.items()):
+                if time.time() >= due and job_id not in self.busy():
+                    del self.ci_due[job_id]
+                    self.step(job_id)
+            for job_id, due in list(self.feedback_due.items()):
+                if time.time() >= due:
+                    del self.feedback_due[job_id]
+                    self.collect_feedback(job_id)
+            if not self.children and not self.dirty and not self.ci_due and not self.feedback_due:
+                break
+            time.sleep(POLL)
+        event(None, "run.finished", trigger=self.trigger, reason=reason, jobs=self.touched,
+              seconds=int(time.time() - started), agents=self.agents_run, most_jobs_at_once=self.most_jobs)
+        if self.touched:
+            say("")
+            say(script("job", "summary", *self.touched)[1])
+        return 0 if reason == "done" else 130
+
+    def busy(self):
+        return {c.job_id for c in self.children}
+
+    def refill(self):
+        """Read the queue and start every job that can start."""
+        self.dirty = False
+        code, out = script("job", "queue")
+        if code != 0:
+            die(f"`job queue` failed: {out}")
+        rows = [line.split("\t") for line in out.splitlines() if line.count("\t") >= 4]
+        if self.key:
+            rows = [r for r in rows if r[1] == self.key]
+            if not rows and not self.touched:
+                code, out = script("job", "create", self.key, *([f"--{self.mode}"] if self.mode else []))
+                if code != 0:
+                    die(out.removeprefix("job: "))
+                self.track(out.strip().splitlines()[-1])
+                return
+        for action, ticket, job_id, stage, note in (r[:5] for r in rows):
+            if action == "new":
+                code, out = script("job", "create", ticket, *([f"--{self.mode}"] if self.mode else []))
+                if code != 0:
+                    say(f"{ticket}: not started: {out}")
+                    continue
+                self.track(out.strip().splitlines()[-1])
+            elif action == "resume" and stage in ("ready", "needs-human"):  # review comments on its PR
+                if job_id not in self.feedback_due:
+                    self.collect_feedback(job_id)
+            elif action == "resume" and job_id not in self.busy() and job_id not in self.ci_due:
+                if stage == "needs-info":  # the author answered
+                    code, out = script("job", "advance", job_id, "intake")
+                    if code != 0:
+                        say(f"{job_id}: {out}")
+                        continue
+                self.track(job_id)
+            elif action == "hold" or (self.key and action in ("wait", "skip")):
+                say(f"{ticket}: {action}: {note}")
+                if "daily budget" in note:
+                    event(None, "budget.hold", ticket=ticket, note=note)
+
+    def collect_feedback(self, job_id):
+        """Review comments on a waiting job's PR: collect them, or come back when they stop arriving."""
+        code, out = script("job", "pr-feedback", job_id)
+        say(out)
+        if code == 0 and "PR-FEEDBACK: COLLECTED" in out:
+            self.track(job_id)
+        elif code == 0 and "PR-FEEDBACK: WAITING" in out:
+            wait = int(out.split("WAITING", 1)[1].split()[0])
+            self.feedback_due[job_id] = time.time() + wait
+
+    def track(self, job_id):
+        if job_id not in self.touched:
+            self.touched.append(job_id)
+        self.step(job_id)
+
+    def reap(self):
+        for child in list(self.children):
+            if child.deadline and time.time() > child.deadline and child.proc.poll() is None:
+                child.timed_out = True
+                stop_group(child.proc.pid, signal.SIGKILL)
+            if not child.finished():
+                continue
+            self.children.remove(child)
+            self.write_pids()
+            if child.kind == "agent":
+                self.agent_finished(child)
+            else:
+                self.results[(child.job_id, child.kind)] = (child.proc.returncode, child.output.strip())
+            if child.job_id not in self.busy():
+                self.step(child.job_id)
+
+    def step(self, job_id):
+        """Move a job forward until it is waiting on a child or done for this run."""
+        seen, stalled = None, 0  # a step that changes nothing, three times over, is a bug: don't spin on it
+        while not self.stopping:
+            job = load(job_id)
+            if job["stage"] in DONE_FOR_NOW:
+                say(f"{job_id} {job['issue']}: {job['stage']}")
+                self.dirty = True  # a slot may be free now
+                return
+            state = (job["stage"], job["round"], len(read_events(job_id)))
+            stalled = stalled + 1 if state == seen else 0
+            seen = state
+            if stalled >= 3:
+                if self.escalate(job, f"The runner could not move this job on from the {job['stage']} "
+                                      f"stage.") == WAIT:
+                    return
+                continue
+            handler = getattr(self, "stage_" + job["stage"].replace("-", "_"), None)
+            if handler is None:
+                self.escalate(job, f"The runner has no step for the {job['stage']} stage.")
+                continue
+            if handler(job) == WAIT:
+                return
+
+    # ---- facts a step is decided from --------------------------------------
+
+    def folder(self, job):
+        return JOBS / job["id"]
+
+    def since_stage(self, job):
+        """The job's events since it entered its current stage."""
+        events = read_events(job["id"])
+        last = max((i for i, e in enumerate(events) if e["type"] == "stage"), default=-1)
+        return events[last + 1:], (events[last] if last >= 0 else {})
+
+    def ran(self, job, agent):
+        """Has `agent` finished successfully since the job entered this stage?"""
+        return any(e["type"] == "agent.finished" and e["agent"] == agent and e["ok"]
+                   for e in self.since_stage(job)[0])
+
+    def happened(self, job, kind):
+        return [e for e in self.since_stage(job)[0] if e["type"] == kind]
+
+    def take(self, job, kind):
+        return self.results.pop((job["id"], kind), None)
+
+    def last_round(self, job):
+        return job["round"] >= job["round_limit"]
+
+    # ---- moves -------------------------------------------------------------
+
+    def advance(self, job, stage):
+        code, out = script("job", "advance", job["id"], stage)
+        if code != 0:
+            return self.escalate(job, f"`job advance {job['id']} {stage}` was refused:\n\n{out}")
+        say(f"{job['id']} {job['issue']}: {job['stage']} → {stage}")
+        return AGAIN_NOW
+
+    def escalate(self, job, why):
+        code, out = script("job", "escalate", job["id"], stdin=why)
+        if code != 0:  # nothing more the runner can do with this job
+            say(f"{job['id']}: could not escalate ({out}); leaving it in {job['stage']}")
+            return WAIT
+        say(f"{job['id']} {job['issue']}: needs-human: {why.splitlines()[0]}")
+        return AGAIN_NOW
+
+    def child(self, job, kind, argv):
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                stdin=subprocess.DEVNULL, start_new_session=True,
+                                env=dict(os.environ, KOLLIFACTORY_SOURCE="runner"))
+        child = Child(job["id"], kind, proc)
+
+        def pump():
+            child.output = proc.stdout.read()
+
+        child.pump = threading.Thread(target=pump, daemon=True)
+        child.pump.start()
+        self.children.append(child)
+        self.write_pids()
+        return WAIT
+
+    # ---- agents ------------------------------------------------------------
+
+    def header(self, job):
+        return (f"Job: {job['id']}. Job folder: {self.folder(job)}/. Main checkout: {REPO}. "
+                f"Worktree: {job['worktree']}. Branch: {job['branch']}. "
+                f"Base: {job.get('base_ref') or 'origin/' + CONFIG['base_branch']}. "
+                f"Mode: {job.get('mode', 'remote')}. Ticket: {job['issue']} {job['issue_url']}.")
+
+    def port(self, job, offset=0):
+        ports = CONFIG["ports"]
+        return ports["base"] + ports["step"] * int(job["id"].split("-")[0]) + offset
+
+    def budget_left(self, job):
+        """Dollars the job may still spend, or None when it has no budget."""
+        budget = job.get("budget_usd")
+        return None if budget is None else round(budget - job_cost(job["id"]), 6)
+
+    def out_of_budget(self, job, agent):
+        """Send a job whose cost has reached its budget to a human. True when it did."""
+        left = self.budget_left(job)
+        if left is None or left > 0:
+            return False
+        cost = job_cost(job["id"])
+        event(job["id"], "budget.stop", reason="reached", agent=agent, cost=cost, budget=job["budget_usd"])
+        self.escalate(job, f"This job has cost ${cost:.2f}, which reaches its budget of ${job['budget_usd']:.2f}, "
+                           f"so the {agent} agent was not started. Raise the budget with "
+                           f"`factory/bin/job budget {job['id']} <dollars>`, then give feedback to continue.")
+        return True
+
+    def agent(self, job, name, instruction="", model=None, expect=None, fresh=False,
+              session=None, resumed=False, retried=False, share=1):
+        """Start one agent for a job as its own headless Claude Code process.
+
+        `share` is how many agents start together: each may spend that fraction of what is left.
+        """
+        if self.out_of_budget(job, name):
+            return AGAIN_NOW
+        round_dir = self.folder(job) / f"round-{job['round']}"
+        round_dir.mkdir(parents=True, exist_ok=True)
+        attempt = len(list(round_dir.glob(f"{name}-*.jsonl"))) + 1
+        prompt = f"{self.header(job)}{instruction}"
+        argv = ["claude", "-p", prompt, "--agent", name, "--output-format", "stream-json", "--verbose",
+                "--permission-prompts", "none", "--setting-sources", "project", "--settings", str(SETTINGS)]
+        if model:
+            argv += ["--model", model]
+        if session:
+            argv += ["--resume" if resumed else "--session-id", session]
+        left = self.budget_left(job)
+        if left is not None:  # a hard cap, so one run can't spend past the job's budget
+            argv += ["--max-budget-usd", f"{left / share:.4f}"]
+        out_path = round_dir / f"{name}-{attempt}.jsonl"
+        proc = subprocess.Popen(argv, cwd=REPO, env=child_env(agent=True), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        agent = Agent(job["id"], proc, name=name, round=job["round"], attempt=attempt, model=model, expect=expect,
+                      fresh=fresh, session=session, resumed=resumed, retried=retried, instruction=instruction,
+                      out_path=out_path, share=share, started_at=now())
+        agent.deadline = agent.started + CONFIG["agents"]["timeout_minutes"] * 60
+
+        def pump():
+            # Everything the agent prints is saved as it arrives, with credentials blanked out.
+            with out_path.open("w") as out:
+                for line in proc.stdout:
+                    out.write(redact(line))
+                    out.flush()
+                    if '"result"' in line:  # the keys of the final line come in no fixed order
+                        try:
+                            parsed = json.loads(line)
+                        except ValueError:
+                            continue
+                        if parsed.get("type") == "result":
+                            agent.result = parsed
+
+        agent.pump = threading.Thread(target=pump, daemon=True)
+        agent.pump.start()
+        self.children.append(agent)
+        self.write_pids()
+        self.agents_run += 1
+        self.most_jobs = max(self.most_jobs, len({c.job_id for c in self.children if c.kind == "agent"}))
+        event(job["id"], "agent.started", agent=name, round=job["round"], attempt=attempt, model=model,
+              session=session, resumed=resumed, output=str(out_path.relative_to(self.folder(job))))
+        say(f"{job['id']} {job['issue']}: {name} started (round {job['round']})")
+        return WAIT
+
+    def agent_finished(self, a):
+        job = load(a.job_id)
+        result = a.result or {}
+        usage = result.get("model_usage_since_last_result")
+        # One run's cost. `total_cost_usd` is the whole session's, which for a resumed builder spans rounds.
+        cost = (sum(u.get("costUSD") or 0 for u in usage.values()) if usage is not None
+                else result.get("total_cost_usd") or 0)
+        problem = None
+        capped = result.get("terminal_reason") == "budget_exhausted" or result.get("subtype") == "error_max_budget_usd"
+        if capped:
+            problem = "was stopped by the job's budget cap"
+        elif a.timed_out:
+            problem = f"timed out after {CONFIG['agents']['timeout_minutes']} minutes"
+        elif not a.result:
+            problem = f"exited with code {a.proc.returncode} and no result"
+        elif result.get("is_error") or a.proc.returncode != 0:
+            said = "; ".join(result.get("errors") or []) or (result.get("result") if result.get("is_error") else None)
+            problem = f"failed: {said or result.get('subtype') or 'exit code ' + str(a.proc.returncode)}"
+        elif a.expect and (not a.expect.exists() or (a.fresh and a.expect.stat().st_mtime < a.started - 1)):
+            problem = f"finished without writing {a.expect.name}"
+        verdict = first_line(a.expect) if a.expect and not problem else None
+        event(a.job_id, "agent.finished", agent=a.name, round=a.round, attempt=a.attempt, model=a.model,
+              seconds=int(time.time() - a.started), cost=round(cost, 6), ok=problem is None, verdict=verdict,
+              problem=problem, session=a.session, started=a.started_at)
+        say(f"{a.job_id} {job['issue']}: {a.name} {verdict or problem}")
+        if a.name.startswith("reviewer-"):
+            script("job", "sync", a.job_id)  # so the dashboard fills in as reviews arrive
+        if not problem or self.stopping:
+            return
+        if capped:  # not a failure to retry: the job is out of money
+            total = job_cost(a.job_id)
+            event(a.job_id, "budget.stop", reason="cap", agent=a.name, cost=total, budget=job.get("budget_usd"))
+            self.escalate(job, f"The {a.name} agent was stopped by the job's budget cap: the job has cost "
+                               f"${total:.2f} of its ${job['budget_usd']:.2f} budget. Raise the budget with "
+                               f"`factory/bin/job budget {a.job_id} <dollars>`, then give feedback to continue.")
+            return
+        again = dict(instruction=a.instruction, model=a.model, expect=a.expect, fresh=a.fresh, share=a.share)
+        if a.resumed and (not a.result or (result.get("is_error") and not result.get("num_turns"))):
+            # The builder's earlier conversation is gone. A new one picks the work up; this isn't the retry.
+            self.agent(job, a.name, **{**again, "instruction": a.instruction + RESUMING},
+                       session=str(uuid.uuid4()), retried=a.retried)
+        elif not a.retried:
+            if a.session and a.result:      # the conversation exists: carry on in it
+                session, resumed = a.session, True
+            elif a.session:                 # it never started: a fresh one
+                session, resumed = str(uuid.uuid4()), False
+            else:
+                session, resumed = None, False
+            self.agent(job, a.name, **again, session=session, resumed=resumed, retried=True)
+        else:
+            self.escalate(job, f"The {a.name} agent {problem}, twice in a row. "
+                               f"Its output is in round-{a.round}/{a.out_path.name}.")
+
+    def builder(self, job, extra=""):
+        """Start or continue the job's builder. It keeps one conversation across rounds."""
+        events = read_events(job["id"])
+        sessions = [e["session"] for e in events if e["type"] == "agent.started" and e["agent"] == "builder"
+                    and e.get("session")]
+        build_md = self.folder(job) / "build.md"
+        n = job["round"]
+        entered = self.since_stage(job)[1].get("from")
+        reason = {
+            "ci": f" The pull request's own checks failed: read round-{n - 1}/ci.md in the job folder, which has "
+                  f"the failing logs, fix it, commit, and update build.md for round {n}.",
+            "gate": f" The gate failed: read round-{n - 1}/checks.md and checks.log in the job folder, fix it, "
+                    f"commit, and update build.md.",
+            "review": f" Round {n - 1} reviews are in round-{n - 1}/ in the job folder. Address every "
+                      f"VERDICT: CHANGES, commit, and update build.md for round {n}.",
+        }.get(entered, "")
+        if entered in ("needs-human", "ready"):
+            feedback = sorted(self.folder(job).glob("feedback-*.md"), key=lambda f: f.stat().st_mtime)
+            reason = (f" There is feedback: read {feedback[-1].name} in the job folder and address it, commit, "
+                      f"and update build.md for round {n}.") if feedback else ""
+            if feedback and "SOURCE: pr-comments" in feedback[-1].read_text():
+                reason += " Answer every comment in it in a `## Replies` section of build.md."
+        instruction = f" Build round {n}. Port: {self.port(job)}.{extra or reason}"
+        if sessions:
+            return self.agent(job, "builder", instruction, expect=build_md, fresh=True,
+                              session=sessions[-1], resumed=True)
+        if build_md.exists():  # a builder worked here before, but its conversation was never recorded
+            instruction += RESUMING
+        return self.agent(job, "builder", instruction, expect=build_md, fresh=True, session=str(uuid.uuid4()))
+
+    # ---- one step per stage ------------------------------------------------
+
+    def stage_intake(self, job):
+        intake = self.folder(job) / "intake.md"
+        if not intake.exists():
+            return self.agent(job, "intake", expect=intake)
+        line = first_line(intake)
+        target = {"DECISION: ACCEPT": "spec", "DECISION: NEEDS-INFO": "needs-info",
+                  "DECISION: REJECT": "rejected"}.get(line)
+        if target is None:
+            return self.escalate(job, f"intake.md starts with {line!r}, not a DECISION line.")
+        if target == "spec":
+            code, out = script("route", job["id"])
+            if code != 0:
+                return self.escalate(job, f"`route {job['id']}` failed:\n\n{out}")
+        return self.advance(job, target)
+
+    def stage_spec(self, job):
+        spec = self.folder(job) / "spec.md"
+        if not spec.exists():
+            return self.agent(job, "spec-writer", expect=spec)
+        return self.advance(job, "build")
+
+    def stage_build(self, job):
+        if not self.ran(job, "builder"):
+            left = daily_budget_left()
+            if left is not None and left <= 0:
+                event(job["id"], "budget.hold", round=job["round"], budget=CONFIG["budget"]["per_day_usd"])
+                say(f"{job['id']} {job['issue']}: held: the daily budget is spent; round {job['round']} starts "
+                    f"tomorrow (UTC)")
+                return WAIT
+            return self.builder(job)
+        status = first_line(self.folder(job) / "build.md")
+        if status == "STATUS: BLOCKED":
+            return self.advance(job, "needs-human")
+        if status != "STATUS: READY":
+            return self.escalate(job, f"build.md starts with {status!r}, not STATUS: READY or STATUS: BLOCKED.")
+        # One dry run of the gate per round. A failing one goes back to the builder inside the same
+        # round, so a slip the builder can fix in a minute doesn't cost one of the job's few rounds.
+        nudge = self.take(job, "nudge")
+        if nudge is None and not self.happened(job, "nudge"):
+            return self.child(job, "nudge", [str(BIN / "gate"), job["id"], "--nudge"])
+        if nudge is not None:
+            event(job["id"], "nudge", round=job["round"], verdict="PASS" if nudge[0] == 0 else "FAIL")
+            if nudge[0] != 0:
+                return self.builder(job, f" factory/checks.sh or a publish rule fails on your branch, and the gate "
+                                         f"will reject it. Read round-{job['round']}/nudge.log in the job folder, "
+                                         f"fix it, commit, and update build.md. Write STATUS: BLOCKED if you can't.")
+        code, out = script("job", "advance", job["id"], "gate")
+        if code == 0:
+            say(f"{job['id']} {job['issue']}: build → gate")
+            return AGAIN_NOW
+        if len(self.happened(job, "refused")) <= 1:  # the builder gets one chance to put it right
+            return self.builder(job, f" The factory could not take your build: {out} Fix that, commit, and update "
+                                     f"build.md.")
+        return self.escalate(job, f"The build was refused twice:\n\n{out}")
+
+    def stage_gate(self, job):
+        gate = self.take(job, "gate")
+        if gate is None:
+            return self.child(job, "gate", [str(BIN / "gate"), job["id"]])
+        code, out = gate
+        if code == 0:
+            return self.advance(job, "review")
+        if code != 1:
+            return self.escalate(job, f"The gate could not run:\n\n{out}")
+        return self.advance(job, "needs-human" if self.last_round(job) else "build")
+
+    def stage_review(self, job):
+        round_dir = self.folder(job) / f"round-{job['round']}"
+        reviewers = job["agents"]["reviewers"]
+        missing = [r for r in reviewers if not (round_dir / f"review-{r}.md").exists()]
+        if missing:
+            if self.out_of_budget(job, f"reviewer-{missing[0]}"):
+                return AGAIN_NOW
+            for r in missing:  # all at once; the job moves on only when every one of them is back
+                port = f" Port: {self.port(job, 1 if r == 'ux' else 2)}." if r in ("ux", "ui") else ""
+                self.agent(job, f"reviewer-{r}", f" Review round {job['round']}.{port}", model=reviewers[r],
+                           expect=round_dir / f"review-{r}.md", share=len(missing))
+            return WAIT
+        script("job", "sync", job["id"])
+        verdicts = load(job["id"])["reviews"]
+        invalid = [r for r, v in verdicts.items() if v not in ("PASS", "CHANGES")]
+        if invalid:
+            return self.escalate(job, f"The first line of review-{invalid[0]}.md in round-{job['round']}/ "
+                                      f"isn't a verdict.")
+        if any(v == "CHANGES" for v in verdicts.values()):
+            return self.advance(job, "needs-human" if self.last_round(job) else "build")
+        return self.advance(job, "approve")
+
+    def stage_approve(self, job):
+        decision = self.folder(job) / "decision.md"
+        if not self.ran(job, "approver"):
+            pr = f" PR: #{job['pr']}." if job.get("pr") else ""
+            return self.agent(job, "approver", f"{pr} Final round: {job['round']}.", expect=decision, fresh=True)
+        code, out = script("job", "assess", job["id"])
+        if code == 3:  # incomplete: the approver gets one more go at it
+            runs = sum(1 for e in self.happened(job, "agent.finished") if e["agent"] == "approver" and e["ok"])
+            if runs >= 2:
+                return self.escalate(job, f"The approver's decision was refused twice: {out}")
+            pr = f" PR: #{job['pr']}." if job.get("pr") else ""
+            return self.agent(job, "approver", f"{pr} Final round: {job['round']}. Your decision.md was refused: "
+                                               f"{out}. Rewrite it in full, with every header line.",
+                              expect=decision, fresh=True)
+        if code == 4 or (code == 0 and first_line(decision) == "ESCALATE"):
+            return self.advance(job, "needs-human")
+        if code != 0:
+            return self.escalate(job, f"`job assess {job['id']}` failed:\n\n{out}")
+        return self.stage_finalizing(job)
+
+    def stage_finalizing(self, job):
+        # `job ready` syncs with the base, runs the gate again and marks the work ready. It is slow, so it
+        # runs as a child, and it moves the job itself: to ready, or to needs-human with the reason.
+        ready = self.take(job, "ready")
+        if ready is None:
+            return self.child(job, "ready", [str(BIN / "job"), "ready", job["id"]])
+        code, out = ready
+        if out:
+            say(out)
+        if code != 0:
+            return self.escalate(job, f"`job ready {job['id']}` failed:\n\n{out}")
+        return AGAIN_NOW
+
+    def stage_ci(self, job):
+        # The PR's own checks run on someone else's machine. Look, and if they are still going, look again later.
+        code, out = script("job", "ci", job["id"])
+        if code != 0:
+            return self.escalate(job, f"`job ci {job['id']}` failed:\n\n{out}")
+        say(out)
+        if "CI: PENDING" in out or "; held: " in out:
+            self.ci_due[job["id"]] = time.time() + CONFIG["ci"]["poll_seconds"]
+            return WAIT
+        return AGAIN_NOW
+
+    # ---- stopping ----------------------------------------------------------
+
+    def write_pids(self):
+        PIDS.write_text("\n".join(str(c.proc.pid) for c in self.children))
+
+    def stop_children(self):
+        for child in self.children:
+            stop_group(child.proc.pid)
+        deadline = time.time() + 10
+        while any(c.proc.poll() is None for c in self.children) and time.time() < deadline:
+            time.sleep(0.1)
+        for child in self.children:
+            stop_group(child.proc.pid, signal.SIGKILL)
+            if child.kind == "agent":
+                event(child.job_id, "agent.stopped", agent=child.name, round=child.round, attempt=child.attempt)
+        self.children = []
+        self.write_pids()
+
+
+# ---- the lease ---------------------------------------------------------------
+
+
+def acquire(trigger):
+    """Take the run lease, or tell the runner that holds it to look for new work, and exit."""
+    JOBS.mkdir(parents=True, exist_ok=True)
+    lock = open(LOCK, "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        active = holder(lock)
+        AGAIN.touch()
+        event(None, "lease.refused", trigger=trigger, active=active)
+        say(f"run: a runner is already active (pid {active.get('pid')}, started {active.get('started')} by "
+            f"{active.get('trigger')}). It will look for new work before it exits.")
+        sys.exit(0)
+    # The lock was free, so whoever wrote this is gone. Clear out any agents it left running.
+    if PIDS.exists():
+        for pid in PIDS.read_text().split():
+            stop_group(int(pid), signal.SIGKILL)
+    lock.seek(0)
+    lock.truncate()
+    lock.write(json.dumps({"pid": os.getpid(), "trigger": trigger,
+                           "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+    lock.flush()
+    return lock
+
+
+def release(lock):
+    lock.seek(0)
+    lock.truncate()
+    lock.close()
+
+
+def track_base():
+    """Bring the main checkout up to date with the base branch. True when it moved.
+
+    On a laptop the main checkout is its owner's and is left alone. On a server nobody else updates
+    it, and the gate reads checks.sh and config.json from it, so the runner fast-forwards it before
+    each run (`deploy.track_base`, or KOLLIFACTORY_TRACK_BASE=1 as the container sets).
+    """
+    base = CONFIG["base_branch"]
+    git = lambda *args: subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True)
+    before = git("rev-parse", "HEAD").stdout.strip()
+    fetched = git("fetch", "origin", base)
+    merged = git("merge", "--ff-only", f"origin/{base}") if fetched.returncode == 0 else fetched
+    after = git("rev-parse", "HEAD").stdout.strip()
+    if merged.returncode != 0:
+        event(None, "base.sync", ok=False, base=base, problem=(merged.stderr or merged.stdout).strip()[-300:])
+        say(f"run: could not bring the checkout up to date with origin/{base}; running with what is here")
+    elif after != before:
+        event(None, "base.sync", ok=True, base=base, commit=after, was=before)
+    return after != before
+
+
+def stop():
+    active = active_runner()
+    if not active:
+        say("run: no runner is active")
+        return 0
+    os.kill(active["pid"], signal.SIGTERM)
+    deadline = time.time() + 30
+    while active_runner() and time.time() < deadline:
+        time.sleep(0.2)
+    if active_runner():
+        die(f"runner {active['pid']} did not stop within 30 seconds")
+    say(f"run: stopped runner {active['pid']}; its jobs continue on the next run")
+    return 0
+
+
+def main(argv):
+    if argv and argv[0] in {"-h", "--help"}:
+        say(__doc__.strip())
+        return 0
+    load_env()  # so the credentials the scripts use are known here, and blanked out of everything saved
+    if argv == ["--stop"]:
+        return stop()
+    if argv == ["--status"]:
+        active = active_runner()
+        say(f"run: active (pid {active['pid']}, started {active['started']} by {active['trigger']})" if active
+            else "run: no runner is active")
+        return 0
+    key = mode = None
+    trigger = "cli"
+    args = list(argv)
+    while args:
+        arg = args.pop(0)
+        if arg in ("--local", "--remote"):
+            mode = arg[2:]
+        elif arg == "--trigger" and args:
+            trigger = args.pop(0)
+        elif re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*-\d+", arg) and key is None:
+            key = arg.upper()
+        else:
+            die(f"bad arguments: {' '.join(argv)}\n\n{__doc__.strip()}", 2)
+    tracking = CONFIG["deploy"]["track_base"] or os.environ.get("KOLLIFACTORY_TRACK_BASE") == "1"
+    if tracking and not os.environ.get("KOLLIFACTORY_SYNCED") and not active_runner() and track_base():
+        # The factory's own scripts and config may just have changed: start over as the new version.
+        os.execve(sys.argv[0], sys.argv, dict(os.environ, KOLLIFACTORY_SYNCED="1"))
+    lock = acquire(trigger)
+    runner = Runner(key, mode, trigger)
+
+    def on_signal(*_):
+        runner.stopping = True
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    try:
+        return runner.run()
+    finally:
+        release(lock)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -75,6 +75,33 @@
     padding: 5px 10px; font-size: 12px; color: var(--muted);
   }
   .btn:hover { color: var(--text); border-color: var(--muted); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--card); font-weight: 600; }
+  .btn.primary:hover { color: var(--card); filter: brightness(1.08); }
+  .btn.danger { color: var(--human); border-color: color-mix(in srgb, var(--human) 55%, var(--line)); }
+  .btn:disabled { opacity: .55; cursor: default; }
+
+  /* Runner: is one active, and the buttons that start and stop it */
+  .runbox { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  .runbox .on { color: var(--accent); font-weight: 600; display: flex; align-items: center; gap: 7px; }
+  #toast {
+    position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 5; max-width: min(560px, 92vw);
+    background: var(--text); color: var(--bg); padding: 9px 14px; border-radius: 8px; font-size: 13px;
+    box-shadow: var(--shadow); opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  #toast.show { opacity: 1; }
+  #toast.err { background: var(--human); color: #fff; }
+
+  /* Queue: labeled tickets that have no job yet */
+  #queue:empty { display: none; }
+  #queue { display: grid; gap: 6px; }
+  .q-head { font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+  .q-row {
+    display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; padding: 8px 12px;
+    background: var(--card); border: 1px dashed var(--line-strong); border-radius: 8px; font-size: 13px;
+  }
+  .q-row .key { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .q-row .why { color: var(--muted); flex: 1 1 200px; min-width: 0; }
+  .q-row.hold .why { color: var(--changes); }
   .banner {
     padding: 10px 14px; border: 1px solid var(--human); border-radius: 6px;
     color: var(--human); font-family: var(--mono); font-size: 12px;
@@ -192,6 +219,8 @@
   .chip.CHANGES { border: 1px solid transparent; color: var(--changes); background: color-mix(in srgb, var(--changes) 16%, transparent); }
   .chip.FAIL { border: 1px solid transparent; color: var(--human); background: color-mix(in srgb, var(--human) 15%, transparent); }
   .chip.bad { border: 1px solid var(--human); color: var(--human); }
+  .now { flex: none; margin-left: auto; font-size: 11px; color: var(--accent); white-space: nowrap; }
+  .over { color: var(--human); font-weight: 600; }
   .hint {
     padding-top: 8px; border-top: 1px solid var(--line);
     font-size: 11.5px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere;
@@ -270,7 +299,9 @@
   .file:hover { background: var(--card); color: var(--text); }
   .file.on { background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--text); }
   .file .rn { display: none; }
+  .file .rr { color: var(--faint); font-size: 11px; min-width: 18px; }
   .file .v { width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); flex: none; }
+  .file .v.live { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
   .v.good { background: var(--pass); } .v.warn { background: var(--changes); } .v.stop { background: var(--human); }
   .doc { overflow-y: auto; padding: 22px 28px 60px; min-width: 0; background: var(--card); }
 
@@ -299,6 +330,61 @@
   .verdict.warn { color: var(--changes); background: color-mix(in srgb, var(--changes) 16%, transparent); }
   .verdict.stop { color: var(--human); background: color-mix(in srgb, var(--human) 15%, transparent); }
   .note { color: var(--faint); font-size: 13px; }
+  .md table.assess { border-collapse: collapse; margin: 0 0 20px; font-size: 13px; width: 100%; }
+  .assess caption { text-align: left; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding-bottom: 8px; }
+  .md table.assess th, .md table.assess td {
+    text-align: left; vertical-align: baseline; padding: 8px 16px 8px 0; font-weight: 400;
+    border: 0; border-top: 1px solid var(--line); background: none;
+  }
+  .md table.assess th { color: var(--muted); white-space: nowrap; width: 1%; }
+  .md table.assess td:nth-child(2) { white-space: nowrap; width: 1%; }
+  .md table.assess td:last-child { padding-right: 0; }
+  .lvl { font-family: var(--mono); font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 5px; text-transform: none; letter-spacing: 0; }
+  .lvl.good { color: var(--pass); background: color-mix(in srgb, var(--pass) 14%, transparent); }
+  .lvl.warn { color: var(--changes); background: color-mix(in srgb, var(--changes) 16%, transparent); }
+  .lvl.stop { color: var(--human); background: color-mix(in srgb, var(--human) 15%, transparent); }
+
+  /* Actions on the open job */
+  .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+  .actions form { display: grid; gap: 8px; width: 100%; }
+  .actions form .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .actions label { font-size: 12px; color: var(--muted); display: grid; gap: 4px; }
+  .actions textarea, .actions input[type="number"] {
+    width: 100%; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--card);
+    padding: 8px 10px; font: 13px/1.45 var(--sans); color: var(--text);
+  }
+  .actions textarea { min-height: 84px; resize: vertical; }
+  .actions input[type="number"] { max-width: 160px; }
+  .act-msg { font-size: 12.5px; min-height: 0; }
+  .act-msg:empty { display: none; }
+  .act-msg.ok { color: var(--pass); }
+  .act-msg.err { color: var(--human); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+
+  /* Timeline: the job's event log */
+  .tl { list-style: none; margin: 0; padding: 0; display: grid; }
+  .tl li { display: grid; grid-template-columns: 60px 14px 1fr; gap: 0 10px; padding: 5px 0; align-items: baseline; }
+  .tl time { font-family: var(--mono); font-size: 11px; color: var(--faint); text-align: right; white-space: nowrap; }
+  .tl .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); justify-self: center; transform: translateY(-1px); }
+  .tl .good .dot { background: var(--pass); } .tl .warn .dot { background: var(--changes); }
+  .tl .stop .dot { background: var(--human); } .tl .live .dot { background: var(--accent); }
+  .tl .what { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+  .tl .what small { color: var(--muted); font-size: 12px; }
+  .tl .stage .what { font-family: var(--display); font-size: 15px; letter-spacing: .06em; text-transform: uppercase; font-weight: 600; }
+  .tl .stage { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .tl .stage:first-child { margin-top: 0; border-top: 0; padding-top: 0; }
+  .tl-day { font-size: 11px; color: var(--faint); margin: 0 0 12px; }
+
+  /* One agent's output */
+  .out { display: grid; gap: 8px; font-size: 13px; }
+  .out .say { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .out .tool { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .out .tool b { color: var(--accent); font-weight: 600; }
+  .out details { font-family: var(--mono); font-size: 11.5px; color: var(--faint); }
+  .out details pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); max-height: 260px; overflow: auto; }
+  .out .end { font-family: var(--mono); font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 6px; justify-self: start; }
+  .out .end.good { color: var(--pass); background: color-mix(in srgb, var(--pass) 14%, transparent); }
+  .out .end.stop { color: var(--human); background: color-mix(in srgb, var(--human) 15%, transparent); }
+  .out-head { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-bottom: 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .md .summary { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px 4px; margin: 0 0 22px; }
   .md .summary h2 { margin: 0 0 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
   .md .summary ul { margin: 0 0 .6em; }
@@ -317,6 +403,11 @@
     .file { width: auto; white-space: nowrap; }
     .file .rn { display: inline; white-space: pre; }
     .doc { padding: 18px 16px 48px; }
+    .top-right { width: 100%; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+    .top-right .status { flex-basis: 100%; }
+    #layout { display: none; }
+    .tl li { grid-template-columns: 56px 12px 1fr; gap: 0 8px; }
+    .btn, .file { min-height: 36px; }
   }
 </style>
 </head>
@@ -329,11 +420,13 @@
     </div>
     <div class="top-right">
       <div class="status" id="status" role="status">connecting…</div>
+      <div class="runbox" id="runbox"></div>
       <button class="btn" id="theme" type="button">Dark theme</button>
     </div>
   </header>
 
   <div id="banner"></div>
+  <section id="queue" aria-label="Tickets waiting to start"></section>
   <section class="rollup" id="rollup" aria-label="Jobs by state. Select one to filter."></section>
 
   <div class="toolbar">
@@ -364,12 +457,14 @@
   <div class="scroll"><main id="board"></main></div>
 
   <footer>
-    <span>/factory run</span>
-    <span>/factory run &lt;KEY&gt;</span>
-    <span>/factory &lt;anything&gt;</span>
+    <span>/kollifactory run</span>
+    <span>/kollifactory run &lt;KEY&gt;</span>
+    <span>/kollifactory &lt;anything&gt;</span>
     <span id="totals"></span>
   </footer>
 </div>
+
+<div id="toast" role="status" aria-live="polite"></div>
 
 <div id="overlay">
   <div class="scrim" data-close></div>
@@ -383,6 +478,8 @@
         <button class="btn" type="button" id="d-copy">Copy path</button>
         <span class="app" id="d-app"></span>
       </div>
+      <div class="actions" id="d-actions"></div>
+      <div class="act-msg" id="d-msg" role="status" aria-live="polite"></div>
       <button class="close" data-close aria-label="Close">×</button>
     </div>
     <div class="d-body">
@@ -393,25 +490,26 @@
 </div>
 
 <script>
-const POLL_MS = 2000
+const POLL_MS = 10000 // a safety net; the event stream is what keeps the page live
 const COLUMNS = [
   { label: 'Intake', who: 'Is it worth building?', stages: ['intake', 'needs-info'] },
   { label: 'Spec', who: 'Acceptance criteria', stages: ['spec'] },
   { label: 'Build', who: 'Builder, then your checks', stages: ['build', 'gate'] },
   { label: 'Review', who: 'Reviewers picked by risk', stages: ['review'] },
-  { label: 'Approve', who: 'Final decision and re-check', stages: ['approve', 'finalizing'] },
+  { label: 'Approve', who: 'Decision, re-check, CI', stages: ['approve', 'finalizing', 'ci'] },
   { label: 'Ready to merge', who: 'Approved. You merge the PR', stages: ['ready'], cls: 'you ready' },
   { label: 'Needs you', who: 'The factory needs a decision', stages: ['needs-human'], cls: 'you human' },
   { label: 'Done', who: 'Merged or rejected', stages: ['merged', 'rejected'], cls: 'done' },
 ]
 const STAGE_ORDER = COLUMNS.flatMap((c) => c.stages)
 const STAGES = new Set(STAGE_ORDER)
-const LIVE = new Set(['intake', 'spec', 'build', 'gate', 'review', 'approve', 'finalizing'])
+const LIVE = new Set(['intake', 'spec', 'build', 'gate', 'review', 'approve', 'finalizing', 'ci'])
 const SHORT = { code: 'code', ux: 'ux', ui: 'ui', security: 'sec' }
 // What a person reads for each stage, and its tone.
 const STAGE_LABEL = {
   intake: ['Intake', 'live'], spec: ['Writing spec', 'live'], build: ['Building', 'live'], gate: ['Running checks', 'live'],
   review: ['In review', 'live'], approve: ['Approving', 'live'], finalizing: ['Final checks', 'live'],
+  ci: ['Waiting on CI', 'live'],
   'needs-info': ['Asked author', 'warn'], 'needs-human': ['Needs you', 'stop'], ready: ['Ready to merge', 'good'],
   merged: ['Merged', 'done'], rejected: ['Rejected', 'off'],
 }
@@ -429,6 +527,10 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 
 let jobs = []
+let queue = []        // labeled tickets and what a run would do with each
+let queueError = null
+let run = null        // the active runner, or null
+let config = {}
 let rounds = new Map() // job id -> [verdicts of round 1, 2, ...]
 let problems = []
 let loaded = false
@@ -441,6 +543,8 @@ let lastFocus = null
 
 // ---- Filters (kept per browser; ?view=…&layout=…&theme=… overrides) --------
 
+const params = new URLSearchParams(location.search)
+let deepLink = params.get('job')
 const state = { q: '', view: 'all', risk: [], project: '', layout: 'board', sort: 'id', dir: -1, theme: '' }
 try { Object.assign(state, JSON.parse(localStorage.getItem('kollifactory') || '{}')) } catch {}
 for (const [k, v] of new URLSearchParams(location.search)) {
@@ -481,10 +585,37 @@ function matches(job, withView = true) {
 
 const filtersOn = () => Boolean(state.q.trim() || state.view !== 'all' || state.risk.length || state.project)
 
+// Everything comes from the server's API (factory/bin/serve). Nothing on this page changes a job
+// itself: each action is a request the server hands to the same script the command line uses.
+const api = (path) => `api/${path}`
+const fileUrl = (id, path) => api(`jobs/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`)
+
 async function fetchText(url) {
   const res = await fetch(url, { cache: 'no-store' })
+  if (res.status === 401) { location.href = '/login'; throw new Error('Sign in with the operator token') }
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`)
   return res.text()
+}
+
+const fetchJson = async (url) => JSON.parse(await fetchText(url))
+
+// Returns { ok, message }. A refusal is not an error: its message is the script's own.
+async function post(path, data) {
+  const res = await fetch(api(path), {
+    method: 'POST', body: JSON.stringify(data || {}),
+    headers: { 'Content-Type': 'application/json', 'X-Kollifactory': '1' },
+  })
+  if (res.status === 401) { location.href = '/login'; return { ok: false, message: 'Sign in with the operator token' } }
+  try { return await res.json() } catch { return { ok: false, message: `HTTP ${res.status}` } }
+}
+
+let toastTimer
+function toast(message, ok = true) {
+  const el = $('toast')
+  el.textContent = message
+  el.className = ok ? 'show' : 'show err'
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { el.className = '' }, ok ? 3500 : 8000)
 }
 
 async function fetchFirst(url) {
@@ -503,11 +634,10 @@ function verdictOf(line) {
 async function roundVerdicts(job, n) {
   const key = `${job.id}/${n}`
   if (roundCache.has(key)) return roundCache.get(key)
-  const dir = `jobs/${job.id}/round-${n}/`
-  const v = { gate: verdictOf(await fetchFirst(dir + 'checks.md')), reviews: {} }
+  const v = { gate: verdictOf(await fetchFirst(fileUrl(job.id, `round-${n}/checks.md`))), reviews: {} }
   if (v.gate === 'PASS') {
     await Promise.all(Object.keys(job.agents?.reviewers || {}).map(async (r) => {
-      v.reviews[r] = verdictOf(await fetchFirst(`${dir}review-${r}.md`))
+      v.reviews[r] = verdictOf(await fetchFirst(fileUrl(job.id, `round-${n}/review-${r}.md`)))
     }))
   }
   const settled = v.gate === 'FAIL' || (v.gate === 'PASS' && Object.values(v.reviews).every((x) => x === 'PASS' || x === 'CHANGES'))
@@ -515,7 +645,8 @@ async function roundVerdicts(job, n) {
   return v
 }
 
-const VERDICT_WORD = { PASS: 'passed', CHANGES: 'asked for changes', FAIL: 'failed', pending: 'not run yet', invalid: 'unreadable verdict' }
+const VERDICT_WORD = { PASS: 'passed', CHANGES: 'asked for changes', FAIL: 'failed', pending: 'not run yet', invalid: 'unreadable verdict',
+  NONE: 'no checks on this repository', TIMEOUT: 'did not finish in time' }
 
 function chip(label, v, waiting, title, extra = '') {
   const cls = ['PASS', 'CHANGES', 'FAIL'].includes(v) ? v : v === 'pending' ? (waiting ? 'wait' : '') : 'bad'
@@ -530,6 +661,13 @@ function roundRow(job, n, v) {
     for (const r of Object.keys(job.agents?.reviewers || {})) {
       cells.push(chip(SHORT[r] || r, v.reviews[r], current && job.stage === 'review', `${r} review`))
     }
+  }
+  // The pull request's own checks, once the round got that far.
+  if (current && job.stage === 'ci') cells.push(chip('ci', 'pending', true, 'Checks on the pull request'))
+  else if (job.ci?.round === n) {
+    const word = { PASS: 'PASS', NONE: 'PASS', FAIL: 'FAIL', TIMEOUT: 'FAIL' }[job.ci.verdict] || 'invalid'
+    const names = (job.ci.failed?.length ? job.ci.failed : job.ci.pending || []).join(', ')
+    cells.push(`<span class="chip ${word}" title="Checks on the pull request: ${esc(VERDICT_WORD[job.ci.verdict] || job.ci.verdict)}${names ? ': ' + esc(names) : ''}">ci</span>`)
   }
   return `<div class="round"><span class="r" title="Round ${n}">R${n}</span>${cells.join('')}</div>`
 }
@@ -563,26 +701,40 @@ const pill = (job) => {
 }
 
 function hint(job) {
-  const talk = 'or tell the factory what to change: <code>/factory &lt;your feedback&gt;</code>'
+  const talk = 'or open it and give feedback'
   if (job.stage === 'ready' && job.mode === 'local') return `Merge the branch: <code>git merge ${esc(job.branch)}</code>, ${talk}`
   if (job.stage === 'ready') return `Merge PR #${job.pr} on GitHub, ${talk}`
-  if (job.stage === 'needs-human') return job.pr ? `Read the decision, then merge PR #${job.pr}, ${talk}` : `Read the decision, then answer with <code>/factory &lt;your answer&gt;</code>`
+  if (job.stage === 'needs-human') return job.pr ? `Read the decision, then merge PR #${job.pr}, ${talk}` : 'Open it, read the decision, and give feedback or reject it'
+  if (job.stage === 'ci') return job.ci?.pending?.length ? `Waiting for ${esc(job.ci.pending.join(', '))}` : 'Waiting for the checks on the pull request'
   if (job.stage === 'needs-info') return 'Waiting for a reply on the ticket.'
   return ''
 }
 
+const money = (n) => `$${Number(n).toFixed(2)}`
+
+// "$1.20 of $20" where the job has a budget, and a warning once it is spent.
+function cost(job) {
+  const spent = Number(job.cost_usd)
+  if (job.budget_usd == null) return `<span title="List-price cost of this job's agents">${money(spent)}</span>`
+  const over = spent >= job.budget_usd
+  return `<span class="${over ? 'over' : ''}" title="List-price cost of this job's agents, of its budget${over ? ': spent' : ''}">${money(spent)} of ${money(job.budget_usd).replace(/\.00$/, '')}</span>`
+}
+
+const working = (job) => (job.running || []).map((a) => a.agent.replace('reviewer-', ''))
+
 function card(job) {
-  const live = LIVE.has(job.stage)
+  const live = working(job).length > 0
   const done = job.stage === 'merged' || job.stage === 'rejected'
   const [num, ...slug] = job.id.split('-')
   const risk = job.intake?.risk
   const rows = (rounds.get(job.id) || []).map((v, i) => roundRow(job, i + 1, v))
   const meta = [
     risk ? `<span class="risk-${esc(risk)}" title="Risk rated by intake">${esc(risk)} risk</span>` : '',
-    `<span title="API-equivalent cost of this job's agents">$${Number(job.cost_usd).toFixed(2)}</span>`,
+    cost(job),
     `<span title="Time since the job started">${elapsed(job)}</span>`,
   ].join('')
   const h = hint(job)
+  const now = live ? `<span class="now" title="Agents working on this job right now">${esc(working(job).join(', '))}</span>` : ''
   // A pill only where the column name doesn't already say it.
   const flag = job.stage === 'needs-info' || job.stage === 'rejected' ? pill(job) : ''
   return `
@@ -591,7 +743,7 @@ function card(job) {
       <div class="card-top">
         ${live ? '<span class="pulse" title="An agent is working on this"></span>' : ''}
         <span class="num">${esc(num)} · ${esc(slug.join('-'))}</span>
-        ${flag}
+        ${now}${flag}
       </div>
       <p class="feature">${esc(job.title)}</p>
       <div class="links">${links(job)}</div>
@@ -647,7 +799,7 @@ function listHtml(shown) {
       <td>${pill(job)}</td>
       <td class="numeric">${job.round || '–'}</td>
       <td class="${risk ? `risk-${esc(risk)}` : ''}">${risk ? esc(risk) : '–'}</td>
-      <td class="numeric">$${Number(job.cost_usd).toFixed(2)}</td>
+      <td class="numeric">${cost(job)}</td>
       <td class="numeric">${elapsed(job)}</td>
     </tr>`
   }).join('')
@@ -657,7 +809,7 @@ function listHtml(shown) {
 function blankHtml() {
   if (!jobs.length) {
     return `<div class="blank"><strong>No jobs yet</strong>
-      <span>Add the <code>kollifactory</code> label to a Jira ticket, then run <code>/factory run</code> in Claude Code.</span>
+      <span>Add the <code>kollifactory</code> label to a Jira ticket, then press <strong>Run</strong>, or type <code>/kollifactory run</code> in Claude Code.</span>
       <span>To look around first, copy <code>examples/jobs/</code> into <code>factory/jobs/</code>.</span></div>`
   }
   return `<div class="blank"><strong>No jobs match these filters</strong>
@@ -684,7 +836,22 @@ function paint() {
     return `<button type="button" class="tile ${v.id}" data-view="${v.id}" data-fk="view-${v.id}" aria-pressed="${state.view === v.id}">
       <span class="n ${n ? '' : 'zero'}">${n}</span><span class="l">${v.label}</span><span class="s">${v.sub}</span></button>`
   }).join('') + `<div class="tile"><span class="n">$${pool.reduce((s, j) => s + Number(j.cost_usd), 0).toFixed(2)}</span>
-      <span class="l">Cost</span><span class="s">API-equivalent, not your bill</span></div>`)
+      <span class="l">Cost</span><span class="s">List price, not your bill</span></div>`)
+
+  // Is a runner active, what started it, and the buttons that start and stop one.
+  swap('runbox', run
+    ? `<span class="on"><span class="pulse"></span>Running · started by ${esc(run.trigger)} at ${esc(new Date(run.started).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</span>
+       <button class="btn danger" type="button" data-stop data-fk="stop">Stop</button>`
+    : `<span>No run active</span><button class="btn primary" type="button" data-run data-fk="run">Run</button>`)
+
+  // Labeled tickets with no job yet: about to start, or held back and why.
+  const waiting = queue.filter((r) => r.job === '-')
+  swap('queue', waiting.length ? `<div class="q-head">Queue · ${waiting.length} ticket${waiting.length === 1 ? '' : 's'} not started</div>` + waiting.map((r) => `
+    <div class="q-row ${esc(r.action)}">
+      <span class="key">${esc(r.ticket)}</span>
+      <span class="why">${r.action === 'hold' ? 'Held: ' : ''}${esc(r.note)}</span>
+      ${r.action === 'new' ? `<button class="btn" type="button" data-run="${esc(r.ticket)}" data-fk="run-${esc(r.ticket)}">Run this ticket</button>` : ''}
+    </div>`).join('') : '')
 
   const projects = [...new Set(known.map(projectOf).filter(Boolean))].sort()
   if (state.project && !projects.includes(state.project) && loaded) state.project = ''
@@ -696,9 +863,10 @@ function paint() {
   $('clear').hidden = !filtersOn()
 
   swap('board', !loaded ? '' : !shown.length ? blankHtml() : state.layout === 'list' ? listHtml(shown) : boardHtml(shown))
-  swap('banner', problems.map((p) => `<div class="banner">${esc(p)}</div>`).join(''))
+  const banners = queueError ? [...problems, `Can’t read the ticket queue: ${queueError}`] : problems
+  swap('banner', banners.map((p) => `<div class="banner">${esc(p)}</div>`).join(''))
   const running = jobs.filter((j) => LIVE.has(j.stage)).length
-  $('totals').textContent = `${shown.length} of ${jobs.length} shown · ${running} running`
+  $('totals').textContent = `${shown.length} of ${jobs.length} shown · ${running} in progress`
 }
 
 function setState(patch) {
@@ -721,7 +889,16 @@ async function poll() {
     rounds = next
     loaded = true
     paint()
-    if (openJobId) await refreshDrawer()
+    // ?job=<id>&file=<path> opens a job, and one of its files, straight away: a link you can share.
+    if (deepLink) {
+      const id = deepLink
+      deepLink = null
+      if (jobs.some((j) => j.id === id)) {
+        await openDrawer(id)
+        if (params.get('file')) { openPath = params.get('file'); openText = undefined; $('d-files').dataset.html = ''; await refreshDrawer() }
+      }
+    }
+    else if (openJobId) await refreshDrawer()
     status.className = 'status'
     status.innerHTML = `<span class="dot"></span>Live · updated ${new Date().toLocaleTimeString()}`
   } catch (err) {
@@ -730,38 +907,23 @@ async function poll() {
   }
 }
 
-// factory/bin/job writes each jobs/<id>/job.json.
+// One request for everything on the board: jobs, the ticket queue, and whether a runner is active.
 async function loadJobs() {
-  let listing
-  try { listing = await fetchText('jobs/') } catch { return [] }
-  const doc = new DOMParser().parseFromString(listing, 'text/html')
-  const ids = [...doc.querySelectorAll('a')]
-    .map((a) => decodeURIComponent(a.getAttribute('href')))
-    .filter((h) => h.endsWith('/'))
-    .map((h) => h.slice(0, -1))
-    .sort()
-  const all = await Promise.all(ids.map(async (id) => {
-    try { return JSON.parse(await fetchText(`jobs/${id}/job.json`)) } catch { return null }
-  }))
-  return all.filter(Boolean)
+  const data = await fetchJson(api('state'))
+  queue = data.queue || []
+  queueError = data.queue_error
+  run = data.run
+  config = data.config || {}
+  return data.jobs
 }
 
 // ---- Drawer --------------------------------------------------------------
 
-// python -m http.server serves an HTML index for directories; read its links.
-async function listFiles(dir) {
-  const doc = new DOMParser().parseFromString(await fetchText(dir), 'text/html')
-  const hrefs = [...doc.querySelectorAll('a')].map((a) => decodeURIComponent(a.getAttribute('href')))
-  const out = []
-  for (const h of hrefs) {
-    if (h.endsWith('/')) out.push(...(await listFiles(dir + h)).map((f) => h + f))
-    else if (h.endsWith('.md')) out.push(h)
-  }
-  return out
-}
+const TIMELINE = '@timeline'
+const isOutput = (path) => /^round-\d+\/[a-z-]+-\d+\.jsonl$/.test(path)
 
 const ORDER = ['issue.md', 'intake.md', 'spec.md', 'build.md', 'decision.md', 'rejection.md']
-const ROUND_ORDER = ['checks', 'review-code', 'review-security', 'review-ux', 'review-ui', 'merge-checks']
+const ROUND_ORDER = ['checks', 'review-code', 'review-security', 'review-ux', 'review-ui', 'merge-checks', 'ci']
 
 function fileRank(path) {
   if (ORDER.includes(path)) return [0, ORDER.indexOf(path), path]
@@ -784,34 +946,214 @@ function tone(first) {
   return null
 }
 
+const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+const took = (s) => s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${s}s`
+
+// One line of the timeline per event: [tone, what happened, detail].
+function describe(e) {
+  const agent = (e.agent || '').replace('reviewer-', '') + (e.agent?.startsWith('reviewer-') ? ' reviewer' : '')
+  switch (e.type) {
+    case 'job.created': return ['', `Job created for ${e.ticket}`, `${e.mode} mode`]
+    case 'stage': return ['stage', (STAGE_LABEL[e.to]?.[0] || e.to) + (e.round ? ` · round ${e.round}` : ''), '']
+    case 'agent.started': return ['live', `${agent} started`, [e.model, e.resumed ? 'same conversation' : ''].filter(Boolean).join(' · ')]
+    case 'agent.finished': return e.ok
+      ? [tone(e.verdict || '') || 'good', `${agent} finished${e.verdict && !e.verdict.startsWith('#') ? ': ' + e.verdict : ''}`, `${took(e.seconds)} · ${money(e.cost)}`]
+      : ['stop', `${agent} ${e.problem}`, `${took(e.seconds)} · ${money(e.cost)}`]
+    case 'agent.stopped': return ['warn', `${agent} stopped with the run`, '']
+    case 'gate': return [e.verdict === 'PASS' ? 'good' : 'stop', `${e.merge ? 'Gate after syncing with the base' : 'Gate'}: ${e.verdict}`,
+      e.violations?.length ? e.violations.join('; ') : `checks took ${took(e.seconds)}`]
+    case 'nudge': return [e.verdict === 'PASS' ? 'good' : 'warn', `Dry run of the gate: ${e.verdict}`, e.verdict === 'PASS' ? '' : 'sent back to the builder inside this round']
+    case 'ci': return [e.verdict === 'PASS' || e.verdict === 'NONE' ? 'good' : 'stop', `Checks on the pull request: ${VERDICT_WORD[e.verdict] || e.verdict}`,
+      (e.failed?.length ? e.failed : e.pending || []).join(', ')]
+    case 'pr_feedback': return e.verdict === 'collected'
+      ? ['warn', `${e.comments.length} review comment${e.comments.length === 1 ? '' : 's'} collected`, `from ${e.authors.join(', ')} · ${e.file}`]
+      : ['stop', 'Review comments are no longer acted on automatically', `the limit of ${e.limit} round${e.limit === 1 ? '' : 's'} is reached`]
+    case 'refused': return ['stop', 'Refused', e.message]
+    case 'operator': return ['', `You: ${e.action.replace('.', ' ')}`, [e.file, e.budget != null ? money(e.budget) : '', `from the ${e.source === 'cli' ? 'command line' : e.source}`].filter(Boolean).join(' · ')]
+    case 'budget.stop': return ['stop', 'Stopped for its budget', `${money(e.cost)} of ${money(e.budget)}`]
+    case 'budget.hold': return ['warn', 'Held: the daily budget is spent', 'continues tomorrow (UTC)']
+    default: return ['', e.type, '']
+  }
+}
+
+function timelineHtml(events) {
+  if (!events.length) {
+    return '<p class="note">No timeline was recorded for this job. It was created before the factory kept an event log. Its files are on the left.</p>'
+  }
+  const rows = events.map((e) => {
+    const [t, what, detail] = describe(e)
+    return `<li class="${t}"><time datetime="${esc(e.ts)}">${esc(clock(e.ts))}</time><span class="dot"></span>
+      <span class="what">${esc(what)}${detail ? ` <small>${esc(detail)}</small>` : ''}</span></li>`
+  }).join('')
+  return `<p class="tl-day">Started ${esc(new Date(events[0].ts).toLocaleDateString([], { dateStyle: 'medium' }))}. Times are yours, not UTC.</p><ol class="tl">${rows}</ol>`
+}
+
+// ---- One agent's output: what it said and did, as it happens ------------------
+
+let outSource = null
+let outPath = null
+
+function closeOutput() {
+  outSource?.close()
+  outSource = null
+  outPath = null
+}
+
+const brief = (input) => String(input?.command ?? input?.file_path ?? input?.pattern ?? input?.path ?? JSON.stringify(input ?? {}))
+
+// One line of the saved stream becomes zero or more rows. Everything is escaped: it is the agent's
+// text and the project's output, never markup.
+function outputRows(line) {
+  let e
+  try { e = JSON.parse(line) } catch { return line.trim() ? `<details open><summary>raw output</summary><pre>${esc(line)}</pre></details>` : '' }
+  if (e.type === 'assistant') {
+    return (e.message?.content || []).map((b) =>
+      b.type === 'text' && b.text.trim() ? `<div class="say">${esc(b.text)}</div>`
+      : b.type === 'tool_use' ? `<div class="tool"><b>${esc(b.name)}</b> ${esc(brief(b.input).slice(0, 400))}</div>` : '').join('')
+  }
+  if (e.type === 'user' && Array.isArray(e.message?.content)) {
+    return e.message.content.filter((b) => b.type === 'tool_result').map((b) => {
+      const text = typeof b.content === 'string' ? b.content : (b.content || []).map((c) => c.text || '').join('\n')
+      return text.trim() ? `<details><summary>result · ${text.split('\n').length} line${text.split('\n').length === 1 ? '' : 's'}</summary><pre>${esc(text.slice(0, 6000))}</pre></details>` : ''
+    }).join('')
+  }
+  if (e.type === 'result') {
+    const bad = e.is_error
+    const said = bad ? (e.errors?.join('; ') || e.result || e.subtype) : `${e.num_turns ?? '?'} turns`
+    return `<div class="end ${bad ? 'stop' : 'good'}">${bad ? 'Ended with an error' : 'Finished'} · ${esc(said)}</div>`
+  }
+  return ''
+}
+
+function showOutput(job, path) {
+  if (outPath === `${job.id}/${path}`) return
+  closeOutput()
+  outPath = `${job.id}/${path}`
+  const [, round, name, attempt] = path.match(/^round-(\d+)\/([a-z-]+)-(\d+)\.jsonl$/)
+  const live = (job.running || []).some((a) => a.output === path)
+  $('d-doc').innerHTML = `<div class="out-head">${live ? '<span class="pulse"></span>' : ''}<span>${esc(name)} · round ${esc(round)} · run ${esc(attempt)}${live ? ' · working now' : ''}</span></div>
+    <div class="out" id="out" aria-live="off"></div>`
+  const box = $('out')
+  const scroller = $('d-doc').parentElement
+  outSource = new EventSource(api(`jobs/${encodeURIComponent(job.id)}/output?path=${encodeURIComponent(path)}`))
+  outSource.onmessage = (ev) => {
+    const html = outputRows(ev.data)
+    if (!html) return
+    const pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
+    box.insertAdjacentHTML('beforeend', html)
+    if (pinned) scroller.scrollTop = scroller.scrollHeight
+  }
+  const done = () => { outSource?.close(); outSource = null; if (!box.children.length) box.innerHTML = '<p class="note">Nothing was printed.</p>' }
+  outSource.addEventListener('end', done)
+  outSource.onerror = done // the server closes the stream at the end; don't let the browser replay it
+}
+
+// ---- Actions on the open job --------------------------------------------------
+
+// What a person can do to a job, and in which stages. The server refuses anything else, in the
+// script's own words, and the refusal is shown here.
+const JOB_ACTIONS = [
+  { id: 'feedback', label: 'Give feedback', stages: ['ready', 'needs-human'], ask: 'What should change? The builder reads this and the job runs another round.' },
+  { id: 'answer', label: 'Answer the question', stages: ['needs-info'], ask: 'Your answer. It is posted on the ticket, and intake reads it.' },
+  { id: 'reject', label: 'Reject', stages: ['needs-info', 'needs-human', 'ready'], ask: 'Why? This is posted on the ticket, and the job is closed.', danger: true },
+  { id: 'budget', label: 'Budget', stages: null, ask: 'The most this job may spend on agents, in dollars.' },
+]
+let openAction = null
+
+function actionsHtml(job) {
+  const done = job.stage === 'merged' || job.stage === 'rejected'
+  if (openAction) {
+    const a = JOB_ACTIONS.find((x) => x.id === openAction)
+    const field = a.id === 'budget'
+      ? `<input id="act-field" name="usd" type="number" min="1" step="1" required value="${esc(job.budget_usd ?? '')}">`
+      : '<textarea id="act-field" name="text" required></textarea>'
+    return `<form data-act-form="${a.id}">
+      <label for="act-field">${esc(a.ask)}</label>${field}
+      <div class="row"><button class="btn ${a.danger ? 'danger' : 'primary'}" type="submit">${esc(a.label)}</button>
+      <button class="btn" type="button" data-act-cancel>Cancel</button></div></form>`
+  }
+  const buttons = JOB_ACTIONS.filter((a) => a.stages ? a.stages.includes(job.stage) : !done)
+    .map((a) => `<button class="btn ${a.danger ? 'danger' : ''}" type="button" data-act="${a.id}">${esc(a.label)}${a.id === 'budget' && job.budget_usd != null ? `: ${money(job.budget_usd).replace(/\.00$/, '')}` : ''}</button>`)
+  if (hasFolder(job)) {
+    buttons.push(job.preview?.url
+      ? '<button class="btn" type="button" data-preview="stop">Stop the app</button>'
+      : '<button class="btn" type="button" data-preview="start">Start the app</button>')
+  }
+  return buttons.join('')
+}
+
+const openJob = () => jobs.find((j) => j.id === openJobId)
+
+// Draw the buttons or the open form. A form someone is typing in is left alone unless `force`.
+function renderActions(job, force) {
+  const box = $('d-actions')
+  if (!job || (!force && document.activeElement?.closest?.('#d-actions form'))) return
+  const html = actionsHtml(job)
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html }
+}
+
+// Opening a form puts the cursor in it at once, so nothing typed straight away is lost.
+function startAction(id) {
+  openAction = id
+  $('d-msg').textContent = ''
+  renderActions(openJob(), true)
+  $('act-field')?.focus()
+}
+
+function cancelAction() {
+  const was = openAction
+  openAction = null
+  renderActions(openJob(), true)
+  document.querySelector(`[data-act="${CSS.escape(was || '')}"]`)?.focus()
+}
+
+function say(result) {
+  const el = $('d-msg')
+  el.textContent = result.message || (result.ok ? 'Done.' : 'That did not work.')
+  el.className = `act-msg ${result.ok ? 'ok' : 'err'}`
+}
+
+async function act(what, data) {
+  const id = openJobId
+  const result = await post(`jobs/${encodeURIComponent(id)}/${what}`, data)
+  say(result)
+  if (result.ok) openAction = null // a refusal keeps the form, with what was typed, to change and send again
+  await poll()
+  if (result.ok) renderActions(openJob(), true)
+}
+
 const firstLines = new Map()
 
 async function refreshDrawer() {
   const job = jobs.find((j) => j.id === openJobId)
   if (!job) return
-  $('d-num').textContent = `${job.id} · ${STAGE_LABEL[job.stage]?.[0] || job.stage}${job.round ? ` · round ${job.round}` : ''} · $${Number(job.cost_usd).toFixed(2)} · ${elapsed(job)}`
+  $('d-num').textContent = `${job.id} · ${STAGE_LABEL[job.stage]?.[0] || job.stage}${job.round ? ` · round ${job.round}` : ''} · ${money(job.cost_usd)}${job.budget_usd != null ? ` of ${money(job.budget_usd)}` : ''} · ${elapsed(job)}`
   $('d-title').textContent = job.title
   $('d-links').innerHTML = links(job)
   $('d-folder').hidden = !hasFolder(job)
   $('d-path').textContent = job.worktree || ''
-  $('d-app').textContent = job.preview?.url ? `App running at ${job.preview.url}`
-    : job.stage === 'ready' ? 'App not running. Start it: factory/bin/job preview ' + job.id + ' start' : ''
+  $('d-app').textContent = job.preview?.url ? `App running at ${job.preview.url}` : ''
+  renderActions(job)
 
-  const base = `jobs/${job.id}/`
-  const files = sortFiles(await listFiles(base))
-  if (!openPath || !files.includes(openPath)) openPath = files[0] || null
+  const id = encodeURIComponent(job.id)
+  const [all, events] = await Promise.all([fetchJson(api(`jobs/${id}/files`)), fetchJson(api(`jobs/${id}/events`))])
+  if (job.id !== openJobId) return
+  const files = sortFiles(all.filter((f) => f.endsWith('.md')))
+  const startedAt = new Map(events.filter((e) => e.type === 'agent.started').map((e, i) => [e.output, i]))
+  const outputs = all.filter(isOutput).sort((a, b) => (startedAt.get(a) ?? 1e9) - (startedAt.get(b) ?? 1e9) || a.localeCompare(b))
+  if (!openPath || ![TIMELINE, ...files, ...outputs].includes(openPath)) openPath = events.length ? TIMELINE : files[0] || TIMELINE
 
   let text = null
-  if (openPath) {
-    text = await fetchText(base + openPath)
-    firstLines.set(base + openPath, text.split('\n')[0].trim())
+  if (files.includes(openPath)) {
+    text = await fetchText(fileUrl(job.id, openPath))
+    firstLines.set(`${job.id}/${openPath}`, text.split('\n')[0].trim())
   }
-  await Promise.all(files.filter((f) => !firstLines.has(base + f)).map(async (f) => {
-    firstLines.set(base + f, (await fetchText(base + f)).split('\n')[0].trim())
+  await Promise.all(files.filter((f) => !firstLines.has(`${job.id}/${f}`)).map(async (f) => {
+    firstLines.set(`${job.id}/${f}`, (await fetchText(fileUrl(job.id, f))).split('\n')[0].trim())
   }))
 
   let group = null
-  $('d-files').innerHTML = files.map((f) => {
+  const fileButton = (f) => {
     const g = f.includes('/') ? f.split('/')[0].replace('round-', 'Round ') : 'Job'
     const head = g !== group ? `<div class="group">${esc(g)}</div>` : ''
     group = g
@@ -819,14 +1161,29 @@ async function refreshDrawer() {
     const name = round
       ? `<span class="rn">R${round[1]} </span>${esc(f.split('/')[1].replace(/^review-|\.md$/g, ''))}`
       : esc(f)
-    const t = tone(firstLines.get(base + f) || '')
+    const t = tone(firstLines.get(`${job.id}/${f}`) || '')
     return `${head}<button class="file ${f === openPath ? 'on' : ''}" data-file="${esc(f)}">
       <span class="v ${t || ''}"></span>${name}</button>`
-  }).join('') || '<div class="empty">No files yet.</div>'
+  }
+  // What each agent printed: one entry per run, marked while it is still going.
+  const runButton = (f) => {
+    const [, round, name, attempt] = f.match(/^round-(\d+)\/([a-z-]+)-(\d+)\.jsonl$/)
+    const live = (job.running || []).some((a) => a.output === f)
+    const ended = events.find((e) => e.type === 'agent.finished' && e.agent === name && String(e.round) === round && String(e.attempt) === attempt)
+    return `<button class="file ${f === openPath ? 'on' : ''}" data-file="${esc(f)}" title="${ended ? `${took(ended.seconds)} · ${money(ended.cost)}${ended.model ? ' · ' + esc(ended.model) : ''}` : live ? 'working now' : ''}">
+      <span class="v ${live ? 'live' : ended ? (ended.ok ? 'good' : 'stop') : ''}"></span><span class="rr">${round === '0' ? '' : 'R' + round}</span>${esc(name.replace('reviewer-', ''))}${attempt > 1 ? ` (${attempt})` : ''}</button>`
+  }
+  const nav = `<button class="file ${openPath === TIMELINE ? 'on' : ''}" data-file="${TIMELINE}"><span class="v"></span>Timeline${events.length ? '' : '<span class="rr">&nbsp;none recorded</span>'}</button>`
+    + files.map(fileButton).join('')
+    + (outputs.length ? '<div class="group">Agent runs</div>' + outputs.map(runButton).join('') : '')
+  if ($('d-files').dataset.html !== nav) { $('d-files').innerHTML = nav; $('d-files').dataset.html = nav }
 
-  if (text !== openText) {
-    openText = text
-    $('d-doc').innerHTML = text === null ? '<p class="note">Intake hasn’t written anything yet.</p>' : markdown(text)
+  if (isOutput(openPath)) return showOutput(job, openPath)
+  closeOutput()
+  const shown = openPath === TIMELINE ? `${TIMELINE}:${events.length}` : text
+  if (shown !== openText) {
+    openText = shown
+    $('d-doc').innerHTML = openPath === TIMELINE ? timelineHtml(events) : markdown(text)
   }
 }
 
@@ -834,6 +1191,9 @@ async function openDrawer(id) {
   openJobId = id
   openPath = null
   openText = undefined
+  openAction = null
+  closeOutput()
+  $('d-msg').textContent = ''
   document.body.classList.add('open')
   try {
     await refreshDrawer()
@@ -843,6 +1203,7 @@ async function openDrawer(id) {
 }
 
 function closeDrawer() {
+  closeOutput()
   openJobId = null
   document.body.classList.remove('open')
 }
@@ -882,8 +1243,21 @@ function markdown(src) {
     html += `<div class="verdict ${t}">${esc(first)}</div>`
     i = 1
     // The rest of a KEY: value header block (intake.md, checks.md).
-    const extra = []
+    let extra = []
     while (i < lines.length && /^[A-Z-]+:\s/.test(lines[i])) extra.push(lines[i++])
+    // decision.md: the approver's merge-confidence assessment, as a table a person can scan.
+    const rated = extra.filter((l) => /^[A-Z]+:\s*(low|medium|high)\s*\|/i.test(l))
+    if (rated.length) {
+      const confidence = (extra.find((l) => /^CONFIDENCE:/.test(l)) || '').split(':')[1]?.trim().toLowerCase()
+      const concern = { low: 'good', medium: 'warn', high: 'stop' }
+      const sure = { high: 'good', medium: 'warn', low: 'stop' }
+      html += `<table class="assess">${confidence ? `<caption>Merge confidence <span class="lvl ${sure[confidence] || ''}">${esc(confidence)}</span></caption>` : ''}`
+        + rated.map((l) => {
+          const [, name, level, why] = l.match(/^([A-Z]+):\s*(\w+)\s*\|\s*(.*)$/)
+          return `<tr><th scope="row">${esc(name[0] + name.slice(1).toLowerCase())}</th><td><span class="lvl ${concern[level.toLowerCase()] || ''}">${esc(level.toLowerCase())}</span></td><td>${inline(why)}</td></tr>`
+        }).join('') + '</table>'
+      extra = extra.filter((l) => !rated.includes(l) && !/^CONFIDENCE:/.test(l))
+    }
     if (extra.length) html += `<div class="head">${esc(extra.join('\n'))}</div>`
   }
   if (split.summary !== null) html += `<section class="summary"><h2>Summary</h2>${markdown(split.summary)}</section>`
@@ -972,6 +1346,18 @@ document.addEventListener('click', (e) => {
     const r = el.dataset.risk
     return setState({ risk: state.risk.includes(r) ? state.risk.filter((x) => x !== r) : [...state.risk, r] })
   }
+  if ((el = t('[data-run]'))) {
+    el.disabled = true
+    return post('run', el.dataset.run ? { ticket: el.dataset.run } : {}).then((r) => { toast(r.message, r.ok); setTimeout(poll, 600) })
+  }
+  if ((el = t('[data-stop]'))) {
+    el.disabled = true
+    el.textContent = 'Stopping…'
+    return post('stop').then((r) => { toast(r.message, r.ok); poll() })
+  }
+  if ((el = t('[data-act]'))) return startAction(el.dataset.act)
+  if (t('[data-act-cancel]')) return cancelAction()
+  if ((el = t('[data-preview]'))) { el.disabled = true; return act('preview', { action: el.dataset.preview }) }
   if ((el = t('[data-layout]'))) return setState({ layout: el.dataset.layout })
   if ((el = t('[data-sort]'))) return setState({ dir: state.sort === el.dataset.sort ? -state.dir : 1, sort: el.dataset.sort })
   if (t('[data-clear]') || t('#clear')) return clearFilters()
@@ -985,17 +1371,29 @@ document.addEventListener('click', (e) => {
   if ((el = t('[data-file]'))) {
     openPath = el.dataset.file
     openText = undefined
+    $('d-files').dataset.html = ''
     $('d-doc').parentElement.scrollTop = 0
     return refreshDrawer()
   }
   if (t('[data-close]')) close()
 })
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && openAction) return cancelAction()
   if (e.key === 'Escape') return openJobId ? close() : (document.activeElement === $('q') && state.q ? ($('q').value = '', setState({ q: '' })) : null)
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)
   if (e.key === '/' && !typing && !openJobId) { e.preventDefault(); return $('q').focus() }
   const el = e.target.closest?.('[data-job]')
   if (el && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(el.dataset.job, el) }
+})
+document.addEventListener('submit', (e) => {
+  const form = e.target.closest('[data-act-form]')
+  if (!form) return
+  e.preventDefault()
+  const field = $('act-field')
+  const button = form.querySelector('[type="submit"]')
+  button.disabled = true
+  act(form.dataset.actForm, field.name === 'usd' ? { usd: Number(field.value) } : { text: field.value })
+    .finally(() => { button.disabled = false })
 })
 $('q').addEventListener('input', (e) => setState({ q: e.target.value }))
 $('project').addEventListener('change', (e) => setState({ project: e.target.value }))
@@ -1006,6 +1404,17 @@ applyTheme()
 paint()
 poll()
 setInterval(poll, POLL_MS)
+
+// The event stream: anything that happens to any job arrives here within a second, and the page
+// reads the state again. The browser reconnects by itself and resumes where it left off.
+let pollSoon
+const stream = new EventSource(api('stream'))
+stream.onmessage = () => { clearTimeout(pollSoon); pollSoon = setTimeout(poll, 150) }
+stream.onopen = () => poll()
+stream.onerror = () => {
+  $('status').className = 'status error'
+  $('status').innerHTML = '<span class="dot"></span>Reconnecting…'
+}
 </script>
 </body>
 </html>

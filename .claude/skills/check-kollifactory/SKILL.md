@@ -1,6 +1,6 @@
 ---
 name: check-kollifactory
-description: Check that Kollifactory is set up correctly in this project (config, Jira login, git or GitHub, checks, app preview) and say what to fix. Use when the user types /check-kollifactory, asks whether the factory is ready or why it won't run, or before a first /kollifactory run. Read-only.
+description: Check that Kollifactory is set up correctly in this project (config, budgets, triggers and the server, Claude Code, Jira login, git or GitHub, checks, app preview) and say what to fix. Use when the user types /check-kollifactory, asks whether the factory is ready or why it won't run, or before a first /kollifactory run. Read-only.
 ---
 
 # Check Kollifactory
@@ -20,7 +20,8 @@ The script prints `ok`, `warn` or `FAIL` per line, with a fix under each
 
 Then report, in this order:
 
-1. One line: ready or not, and the mode (local or remote).
+1. One line: ready or not, the mode (local or remote), the per-job budget, and
+   how runs start (by hand, on a schedule, by webhook).
 2. Each `FAIL`, with its fix in plain words. These stop the factory.
 3. Each `warn`, briefly. These don't stop it.
 

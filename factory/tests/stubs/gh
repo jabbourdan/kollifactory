@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Stub GitHub CLI for the test suite.
+
+Records every call in $STUB_DIR/gh.calls.jsonl and keeps pull requests, commit
+statuses and checks in $STUB_DIR/gh.state.json, which tests read and edit.
+An unhandled command exits 1, so a test notices a call nobody planned for.
+
+State:
+  prs       {"<n>": {number, url, head, base, title, body, draft, state, comments: [body, ...]}}
+  statuses  {"<sha>": [{context, state, description}, ...]}
+  checks    {"<n>": [{name, state, bucket, link}, ...]}
+  logs      {"<actions run id>": "<what `gh run view --log-failed` prints>"}
+  api       {"<METHOD> <path>": <json the call returns>}   scripted `gh api` reads
+"""
+
+import fcntl
+import json
+import os
+import sys
+from pathlib import Path
+
+DIR = Path(__file__).resolve().parent  # not from the environment: agents run with a scrubbed one
+STATE = DIR / "gh.state.json"
+
+
+def flag(args, name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def main(argv):
+    with (DIR / "gh.calls.jsonl").open("a") as f:
+        f.write(json.dumps({"argv": argv, "cwd": os.getcwd(),
+                            "token": os.environ.get("GH_TOKEN")}) + "\n")
+    with (DIR / "gh.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.loads(STATE.read_text()) if STATE.exists() else {}
+        for key in ("prs", "statuses", "checks", "api"):
+            state.setdefault(key, {})
+        out = handle(argv, state)
+        STATE.write_text(json.dumps(state, indent=1))
+    if out is not None:
+        print(out if isinstance(out, str) else json.dumps(out))
+
+
+def pick(pr, fields):
+    names = {"isDraft": "draft"}
+    return {f: pr[names.get(f, f)] for f in fields.split(",")}
+
+
+def handle(argv, state):
+    prs = state["prs"]
+    if argv[:2] == ["pr", "create"]:
+        number = str(len(prs) + 1)
+        prs[number] = {"number": int(number), "url": f"https://github.test/pr/{number}",
+                       "head": flag(argv, "--head"), "base": flag(argv, "--base"),
+                       "title": flag(argv, "--title"), "body": flag(argv, "--body", ""),
+                       "draft": "--draft" in argv, "state": "OPEN", "comments": []}
+        return prs[number]["url"]
+    if argv[:2] == ["pr", "list"]:
+        head, want = flag(argv, "--head"), flag(argv, "--state", "open").upper()
+        found = [p for p in prs.values() if p["head"] == head and (want == "ALL" or p["state"] == want)]
+        return [pick(p, flag(argv, "--json")) for p in found]
+    if argv[:1] == ["pr"] and len(argv) > 2 and argv[2] in prs:
+        pr, rest = prs[argv[2]], argv[3:]
+        if argv[1] == "view":
+            return pick(pr, flag(argv, "--json"))
+        if argv[1] == "ready":
+            pr["draft"] = "--undo" in rest
+            return None
+        if argv[1] == "comment":
+            pr["comments"].append(flag(argv, "--body"))
+            return None
+        if argv[1] == "close":
+            pr["state"] = "CLOSED"
+            return None
+        if argv[1] == "checks":
+            return state["checks"].get(argv[2], [])
+    if argv[:1] == ["api"]:
+        method = flag(argv, "--method", flag(argv, "-X", "GET")).upper()
+        path = next(a for a in argv[1:] if not a.startswith("-") and a != method)
+        fields = dict(a.split("=", 1) for a in argv if "=" in a and not a.startswith("-"))
+        if "/statuses/" in path and method == "POST":
+            state["statuses"].setdefault(path.rsplit("/", 1)[1], []).append(fields)
+            return {}
+        path = path.split("?", 1)[0]
+        key = f"{method} {path}"
+        if key in state["api"]:
+            return state["api"][key]
+        if method == "GET" and path.endswith(("/comments", "/reviews")):
+            return []
+        if method != "GET":
+            state.setdefault("posted", []).append({"method": method, "path": path, "fields": fields})
+            return {}
+    if argv[:2] == ["run", "view"]:
+        return state.get("logs", {}).get(argv[2], "")
+    if argv[:1] == ["auth"]:
+        return None
+    if argv[:2] == ["repo", "view"]:
+        return {"nameWithOwner": "owner/repo", "viewerPermission": "ADMIN"}
+    print(f"stub gh: unhandled command: {' '.join(argv)}", file=sys.stderr)
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
