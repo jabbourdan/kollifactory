@@ -94,6 +94,35 @@ class CI(FactoryCase):
         self.assertTrue(self.ci_md().startswith("CI: TIMEOUT\n"))
 
 
+class ReviewedCommit(FactoryCase):
+    config = {"mode": "remote", "ci": {"poll_seconds": 0.2, "grace_seconds": 0, "timeout_minutes": 5}}
+
+    def test_a_push_after_the_review_sends_the_job_to_a_person_and_the_pr_is_not_called_ready(self):
+        self.jira.add("AI6-1", "Add a subtract function")
+        self.claude_rules(HAPPY)
+        self.set_checks(("test", "pending"))
+        runner = self.spawn("run")
+        self.wait_for(lambda: (self.job_dir(JOB) / "job.json").exists() and self.job(JOB)["stage"] == "ci",
+                      seconds=60, what="the job to reach ci")
+        reviewed = self.git("rev-parse", "HEAD", cwd=self.worktree(JOB)).stdout.strip()
+        other = self.tmp / "other"  # someone else's clone of the repository
+        self.git("clone", "-q", str(self.remote), str(other), cwd=self.tmp)
+        self.git("checkout", "-q", f"factory/{JOB}", cwd=other)
+        self.write("extra.txt", "nobody reviewed this\n", root=other)
+        self.git("add", "-A", cwd=other)
+        self.git("commit", "-q", "-m", "Add something after the review", cwd=other)
+        self.git("push", "-q", "origin", "HEAD", cwd=other)
+        pushed = self.git("rev-parse", "HEAD", cwd=other).stdout.strip()
+        self.assertEqual(runner.wait(60), 0)
+        self.assertEqual(self.job(JOB)["stage"], "needs-human")
+        why = (self.job_dir(JOB) / "decision.md").read_text()
+        self.assertIn(f"is at `{pushed[:7]}`, but the gate and the reviews were of `{reviewed[:7]}`", why)
+        self.assertNotIn("kollifactory-ready", self.jira.issues["AI6-1"]["labels"])
+        self.assertIn("kollifactory-needs-human", self.jira.issues["AI6-1"]["labels"])
+        self.assertFalse((self.job_dir(JOB) / "round-1/ci.md").exists())  # the checks were never read as the reviewed code's
+        self.assertEqual(self.agents_called().count("builder"), 1)
+
+
 class LastRound(FactoryCase):
     config = {"mode": "remote", "max_rounds": 1}
 

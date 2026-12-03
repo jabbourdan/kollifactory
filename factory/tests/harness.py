@@ -149,12 +149,25 @@ class FakeJira:
         comments = self.issues[key]["comments"]
         comments.append({"author": author, "body": body, "created": f"2026-01-01T00:00:{len(comments):02d}.000+0000"})
 
+    def block(self, blocker, blocked):
+        """`blocker` blocks `blocked`: one Jira issue link of type Blocks, seen from both tickets."""
+        self.issues[blocked].setdefault("blocked_by", []).append(blocker)
+
+    def _status(self, key):
+        status = self.issues[key]["status"]
+        return {"name": status, "statusCategory": {"key": "done" if status.lower() == "done" else "indeterminate"}}
+
+    def _links(self, key):
+        kind = {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"}
+        stub = lambda other: {"key": other, "fields": {"summary": self.issues[other]["title"], "status": self._status(other)}}
+        return ([{"type": kind, "inwardIssue": stub(b)} for b in self.issues[key].get("blocked_by", [])]
+                + [{"type": kind, "outwardIssue": stub(k)} for k, i in self.issues.items() if key in i.get("blocked_by", [])])
+
     def _issue(self, key):
         i = self.issues[key]
-        done = i["status"].lower() == "done"
         return {"key": key, "fields": {
             "summary": i["title"], "description": i["body"], "labels": i["labels"], "reporter": AUTHOR,
-            "status": {"name": i["status"], "statusCategory": {"key": "done" if done else "indeterminate"}},
+            "status": self._status(key), "issuelinks": self._links(key),
             "comment": {"comments": i["comments"]}}}
 
     def respond(self, method, path, query, body):
@@ -165,7 +178,8 @@ class FakeJira:
         if resource == "search":
             jql = query.get("jql", [""])[0]
             label = jql.split('labels = "', 1)[1].split('"', 1)[0]
-            found = [{"key": k, "fields": {"summary": i["title"]}} for k, i in self.issues.items()
+            found = [{"key": k, "fields": {"summary": i["title"], "issuelinks": self._links(k)}}
+                     for k, i in self.issues.items()
                      if label in i["labels"] and i["status"].lower() != "done"]
             return 200, {"issues": found, "isLast": True}
         if resource == "issue" and not rest:

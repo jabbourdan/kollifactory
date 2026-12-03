@@ -61,6 +61,18 @@ reads Jira and GitHub itself, so a webhook can't make the factory build an
 unlabeled ticket or act on a stranger's comment. On your own machine nothing
 runs until you start it; on a server, the schedule and the webhooks do.
 
+**Blocked tickets wait, and a person's merge releases them.** A ticket
+with a Jira `is blocked by` link (type `Blocks`) is held by `job queue`
+until each blocker is Done in Jira or its job is `merged`. Jira's own link is
+the dependency, so there is no text in a ticket to parse and nothing to
+misread; links of the other direction hold nothing. A blocker whose PR is
+ready but not merged still blocks, because the base doesn't have its code yet,
+and a job's worktree starts from the base. A held ticket takes no slot, and
+`job create` refuses it too, so `run <KEY>` can't start one early. A chain
+goes one link at a time because every read of the queue releases only the
+tickets whose blockers are finished. Nothing detects a cycle or a blocker that
+will never finish: both show on the dashboard as a ticket held by name.
+
 **A script runs the pipeline.** The steps are deterministic: "when the gate
 passes, start the reviewers". So `factory/bin/run` holds them as code. For each
 job it reads the stage in `job.json`, the first line of the file the last agent
@@ -187,6 +199,16 @@ runner polls every `ci.poll_seconds`. A job in `ci` holds no concurrency slot,
 since no agent is working on it, and needs a free one to go back to `build`.
 The factory's own `kollifactory/merge-confidence` status and the names in
 `ci.ignore` are never waited for. Local jobs have no PR and skip the stage.
+Every look starts by comparing the PR's head (`headRefOid`) with the commit the
+gate and reviewers saw, which is the worktree's HEAD, since the scripts push
+exactly that. A difference means someone pushed to the branch, so the checks
+would be about unreviewed code: the job goes to a person with both commits
+named, and the PR is not marked ready. This is the factory's version of
+pinning a merge to the reviewed commit, for a factory that doesn't merge.
+GitHub can't pin `gh pr ready`, so the seconds between the look and the call
+stay open. At merge time, the `kollifactory/merge-confidence` status is on the
+reviewed commit only, so a repository that requires it makes GitHub refuse a
+merge of anything else.
 
 **Review comments are work, from people who may ask for it.** For a `ready`
 or `needs-human` job with an open PR, `job pr-feedback` reads the PR's inline
@@ -275,6 +297,8 @@ and can be read while the agent is still running.
   factory's operator; PR comments only from people who can write to the
   repository and from allow-listed bots. Intake, which reads a ticket first,
   has no shell.
+- A ticket with an open blocker doesn't start, and a PR is marked ready only
+  while its head is still the commit that was gated and reviewed.
 - Only the scripts push, and only `factory/*` branches. Nothing in the factory
   merges a PR, and it never deploys.
 - A branch can't change the checks, config or limits it is judged by, add a CI

@@ -90,6 +90,24 @@ failing logs in `round-<N>/ci.md` (logs are fetched for GitHub Actions; for
 other CI the builder gets the check's name, what its status says, and its link). A job waiting on CI
 takes no `concurrency` slot.
 
+Each time it looks, the factory also checks that the PR still points at the
+commit the gate and the reviewers saw. If someone pushed to `factory/<job-id>`
+after the factory's last push, the job goes to you instead of being marked
+ready: the checks and the PR would no longer be about the code that was
+reviewed. Merge the PR if you want those commits, or reject the job. To have
+GitHub enforce the same when you merge, require the `kollifactory/merge-confidence`
+status: it is published on the reviewed commit only.
+
+A ticket can wait for another. On the dependent ticket, add a Jira link
+"is blocked by" (the `Blocks` link type) to the ticket it needs first. The
+runner holds the dependent ticket, and the dashboard says why, until every
+blocker is Done in Jira or its PR has been merged. A blocker does not need the
+`kollifactory` label. A held ticket takes no `concurrency` slot, and a chain
+goes one link at a time: each run starts the tickets whose blockers are
+finished, so the ones that depend on a PR start on the first run after you
+merge it. A blocker that is never merged keeps its dependents held, so reject
+it or finish it by hand.
+
 A ready PR keeps being looked after. When someone with write access to the
 repository, or a bot you list in `pr_feedback.allowed_bots`, leaves review
 comments on it, the next run collects them into a feedback file and sends the

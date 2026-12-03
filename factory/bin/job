@@ -16,7 +16,8 @@ and when the job is `ready` the app is started from that folder (config.json
 `preview`) so you can open it.
 
 Usage:
-  job queue [--json]             what a run should do with each labeled ticket
+  job queue [--json]             what a run should do with each labeled ticket; one blocked by an open ticket
+                                 (a Jira `is blocked by` link) is held until that ticket is Done or its PR merged
   job create <KEY> [--local|--remote]   new job for an open Jira ticket labeled `kollifactory`; prints the job id
   job advance <job> <stage>      move a job to <stage>, or refuse
   job ready <job>                APPROVE → sync with the base branch, gate, push; then a remote job waits in `ci` for
@@ -25,6 +26,8 @@ Usage:
                                  into feedback-<k>.md and send the job back to the builder
   job ci <job>                   one look at the PR's checks: green → ready (PR marked ready, app started);
                                  red → back to the builder with the failing logs; still running → nothing changes
+                                 first checks that the PR's head is still the commit that was reviewed:
+                                 if not, someone pushed, and the job goes to a person
   job preview <job> [start|stop] run the job's app from its folder, or stop it; prints the folder and URL
   job feedback <job>             needs-human or ready → build, with your feedback (stdin) as feedback-<k>.md
   job reject <job>               needs-info, needs-human or ready → rejected, with your reason (stdin) as rejection.md
@@ -331,7 +334,7 @@ def person(user):
 def fetch_issue(key):
     """A Jira ticket, with description and comments as plain wiki-markup text."""
     data = jira("GET", f"/rest/api/2/issue/{key}",
-                params={"fields": "summary,description,labels,status,reporter,comment"})
+                params={"fields": "summary,description,labels,status,reporter,comment,issuelinks"})
     f = data["fields"]
     return {
         "key": data["key"],
@@ -341,6 +344,7 @@ def fetch_issue(key):
         "labels": f.get("labels") or [],
         "status": f["status"]["name"],
         "open": f["status"]["statusCategory"]["key"] != "done",
+        "links": f.get("issuelinks") or [],
         "url": f"{jira_base()}/browse/{data['key']}",
         "comments": [{"author": person(c.get("author")), "body": c.get("body") or "", "createdAt": c["created"]}
                      for c in (f.get("comment") or {}).get("comments", [])],
@@ -354,14 +358,30 @@ def search_issues():
         jql += " AND project in (" + ", ".join(f'"{p}"' for p in JIRA["projects"]) + ")"
     issues, token = [], None
     while True:
-        params = {"jql": jql, "fields": "summary", "maxResults": 100}
+        params = {"jql": jql, "fields": "summary,issuelinks", "maxResults": 100}
         if token:
             params["nextPageToken"] = token
         page = jira("GET", "/rest/api/3/search/jql", params=params)
-        issues += [{"key": i["key"], "title": i["fields"]["summary"]} for i in page.get("issues", [])]
+        issues += [{"key": i["key"], "title": i["fields"]["summary"], "links": i["fields"].get("issuelinks") or []}
+                   for i in page.get("issues", [])]
         token = page.get("nextPageToken")
         if not token or page.get("isLast", True):
             return issues
+
+
+def open_blockers(links, merged):
+    """Keys of the tickets that block this one and aren't finished, from its Jira issue links.
+
+    An `inwardIssue` on a `Blocks` link is a ticket that blocks this one. It is finished when
+    Jira says it is Done, or when its job was merged: a person merging the PR is what unblocks
+    the next ticket, and nobody may have closed the ticket yet."""
+    return [b["key"] for b in (link["inwardIssue"] for link in links
+                               if link["type"]["name"] == "Blocks" and "inwardIssue" in link)
+            if b["fields"]["status"]["statusCategory"]["key"] != "done" and b["key"] not in merged]
+
+
+def merged_tickets():
+    return {j["issue"] for j in all_jobs() if j["stage"] == "merged"}
 
 
 def key_order(key):
@@ -889,6 +909,9 @@ def cmd_create(key, mode):
         die(f"{key} is {issue['status']}")
     if LABELS["queue"] not in issue["labels"]:
         die(f"{key} isn't labeled {LABELS['queue']}")
+    held = open_blockers(issue["links"], merged_tickets())
+    if held:
+        die(f"{key} is blocked by {', '.join(held)}")
     JOBS.mkdir(parents=True, exist_ok=True)
     numbers = [int(p.name.split("-")[0]) for p in JOBS.iterdir() if p.name[:3].isdigit()]
     job_id = f"{max(numbers, default=0) + 1:03d}-{slugify(issue['title'])}"
@@ -921,12 +944,19 @@ def cmd_queue(as_json=False):
             save(advance(sync(j), "merged"))
     issues = search_issues()
     open_keys = {i["key"] for i in issues}
-    running_rows, replied_rows, new_rows, other_rows = [], [], [], []
+    merged = {k for k, j in jobs.items() if j["stage"] == "merged"}
+    running_rows, replied_rows, new_rows, blocked_rows, other_rows = [], [], [], [], []
     for issue in sorted(issues, key=lambda i: key_order(i["key"])):
         n = issue["key"]
         j = jobs.get(n)
         if not j:
-            new_rows.append(("new", n, "-", "-", issue["title"]))
+            # A blocked ticket waits without taking a slot. Each read of the queue releases the ones whose blockers
+            # are finished, so a chain of tickets goes through one link at a time.
+            held = open_blockers(issue["links"], merged)
+            if held:
+                blocked_rows.append(("hold", n, "-", "-", f"blocked by {', '.join(held)}"))
+            else:
+                new_rows.append(("new", n, "-", "-", issue["title"]))
         elif j["stage"] == "needs-info":
             if replied_since_question(fetch_issue(n)):
                 replied_rows.append(("resume", n, j["id"], j["stage"], "author replied"))
@@ -962,6 +992,7 @@ def cmd_queue(as_json=False):
             slots -= 1
         else:
             rows.append(("hold",) + row[1:4] + (f"concurrency {CONCURRENCY} reached",))
+    rows += blocked_rows
     if as_json:
         print(json.dumps([dict(zip(("action", "ticket", "job", "stage", "note"), (str(c) for c in row)))
                           for row in rows + other_rows]))
@@ -1194,6 +1225,20 @@ def cmd_ci(job):
     """One look at the checks on the job's PR. Acts only on a final answer."""
     if job["stage"] != "ci":
         raise Refused(f"{job['id']} is in {job['stage']}, not ci")
+    # The gate and the reviewers saw the commit the scripts pushed. If the PR's head is another one, someone pushed
+    # since, and neither the checks below nor a ready mark would be about the code that was reviewed. The factory
+    # can't merge, so this is its form of pinning a merge to the reviewed commit.
+    # ponytail: GitHub can't pin `gh pr ready`, so the seconds between this look and that call stay open.
+    reviewed = git(job, "rev-parse", "HEAD").stdout.strip()
+    head = gh_json("pr", "view", str(job["pr"]), "--json", "headRefOid")["headRefOid"]
+    if head != reviewed:
+        escalate(job, f"`{job['branch']}` was pushed to after the factory's last push. PR #{job['pr']} is at "
+                      f"`{head[:7]}`, but the gate and the reviews were of `{reviewed[:7]}`, so the PR holds code "
+                      f"nobody reviewed.\n\nLook at the extra commits on the PR. Merge it if you want them, or "
+                      f"reject the job: the PR closes, and a new ticket starts again from the base.")
+        save(advance(sync(job), "needs-human", force=True))
+        print(f"CI: MOVED ({job['id']}: PR #{job['pr']} is at {head[:7]}, not the reviewed {reviewed[:7]}) → needs-human")
+        return
     cfg = CONFIG["ci"]
     res = run(["gh", "pr", "checks", str(job["pr"]), "--json", "name,state,bucket,link,description"], check=False)
     try:
@@ -1220,7 +1265,7 @@ def cmd_ci(job):
         print(f"CI: PENDING ({job['id']}: {'waiting for ' + names(pending) if pending else 'no checks reported yet'})")
         return
 
-    commit = git(job, "rev-parse", "HEAD").stdout.strip()
+    commit = reviewed
     n = job["round"]
     summary = {
         "PASS": f"All {len(checks)} check(s) on the pull request passed",

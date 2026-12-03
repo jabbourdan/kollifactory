@@ -16,6 +16,7 @@ State:
 import fcntl
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -42,9 +43,15 @@ def main(argv):
         print(out if isinstance(out, str) else json.dumps(out))
 
 
+def head_oid(pr):
+    """Where the PR's branch is on the remote, as GitHub would say it: a push from anywhere moves it."""
+    out = subprocess.run(["git", "ls-remote", "origin", f"refs/heads/{pr['head']}"], capture_output=True, text=True).stdout
+    return out.split()[0] if out else ""
+
+
 def pick(pr, fields):
     names = {"isDraft": "draft"}
-    return {f: pr[names.get(f, f)] for f in fields.split(",")}
+    return {f: head_oid(pr) if f == "headRefOid" else pr[names.get(f, f)] for f in fields.split(",")}
 
 
 def handle(argv, state):
