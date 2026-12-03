@@ -87,7 +87,7 @@ After the final push a remote job waits in the `ci` stage for the pull
 request's own checks, and the PR stays a draft until they are green. A red
 check costs a round: the builder gets the names of the failed checks and their
 failing logs in `round-<N>/ci.md` (logs are fetched for GitHub Actions; for
-other CI the builder gets the check's name and link). A job waiting on CI
+other CI the builder gets the check's name, what its status says, and its link). A job waiting on CI
 takes no `concurrency` slot.
 
 A ready PR keeps being looked after. When someone with write access to the

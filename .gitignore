@@ -1,3 +1,4 @@
 /factory/jobs/
 /.worktrees/
 /.env
+/deploy/.env

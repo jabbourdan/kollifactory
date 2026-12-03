@@ -1181,7 +1181,10 @@ def failing_log(check):
     """The failing part of a check's log. Only GitHub Actions runs have one the factory can fetch."""
     m = re.search(r"/actions/runs/(\d+)", check.get("link") or "")
     if not m:
-        return f"No log is available for this check. See {check.get('link') or 'the pull request'}."
+        said = (check.get("description") or "").strip()
+        return ("No log is available for this check."
+                + (f" Its status says: {redact(said)}" + ("" if said.endswith(".") else ".") if said else "")
+                + f" See {check.get('link') or 'the pull request'}.")
     res = run(["gh", "run", "view", m.group(1), "--log-failed"], check=False)
     lines = (res.stdout or res.stderr).rstrip().splitlines()
     return "```\n" + redact("\n".join(lines[-120:])) + "\n```" if lines else "The log is empty."
@@ -1192,7 +1195,7 @@ def cmd_ci(job):
     if job["stage"] != "ci":
         raise Refused(f"{job['id']} is in {job['stage']}, not ci")
     cfg = CONFIG["ci"]
-    res = run(["gh", "pr", "checks", str(job["pr"]), "--json", "name,state,bucket,link"], check=False)
+    res = run(["gh", "pr", "checks", str(job["pr"]), "--json", "name,state,bucket,link,description"], check=False)
     try:
         checks = json.loads(res.stdout) if res.stdout.strip() else []
     except ValueError:

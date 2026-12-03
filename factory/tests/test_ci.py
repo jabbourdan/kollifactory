@@ -70,7 +70,8 @@ class CI(FactoryCase):
     def test_a_check_without_a_fetchable_log_gives_the_builder_its_name_and_link(self):
         self.set_checks(("external-ci", "fail"))
         self.bin("run")
-        self.assertIn("No log is available for this check. See https://ci.test/1", self.ci_md(1))
+        self.assertIn("No log is available for this check. Its status says: external-ci says fail. "
+                      "See https://ci.test/1.", self.ci_md(1))
 
     def test_the_factory_ignores_its_own_status_and_configured_checks(self):
         self.set_checks(("kollifactory/merge-confidence", "pending"), ("flaky-lint", "fail"), ("test", "pass"))

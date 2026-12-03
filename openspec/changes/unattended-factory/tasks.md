@@ -129,9 +129,9 @@
 
 ## 14. Deployment
 
-- [ ] 14.1 Add `deploy/Dockerfile` with python3, git, `gh`, Claude Code, a non-root user and one marked toolchain block; verify the image builds and its layers hold no credential
+- [x] 14.1 Add `deploy/Dockerfile` with python3, git, `gh`, Claude Code, a non-root user and one marked toolchain block; verify the image builds and its layers hold no credential
 - [x] 14.2 Add the entry point: clone if absent, run `factory/bin/check`, exit naming each missing setting, otherwise start `serve`; verify a start without a GitHub token exits with that message
-- [ ] 14.3 Add `deploy/compose.yml` with the factory service, a TLS-terminating proxy as the only published port, and volumes for the work directory and the Claude Code data; verify the server is unreachable over plain HTTP from another machine
+- [x] 14.3 Add `deploy/compose.yml` with the factory service, a TLS-terminating proxy as the only published port, and volumes for the work directory and the Claude Code data; verify the server is unreachable over plain HTTP from another machine
 - [x] 14.4 Add `deploy.track_base` so the runner fast-forwards the main checkout at the start of a run, and verify a config change merged to the base is used by the next run
 - [x] 14.5 Make `serve` nudge a run on boot when a job is unfinished and stop the runner on a stop signal; verify a container restarted mid-build continues the job and exits within its stop timeout
 - [x] 14.6 Extend `factory/bin/check`, `init-kollifactory` and `check-kollifactory` for the server, trigger, budget and deploy settings; verify a misconfigured value produces a FAIL with its fix

@@ -393,7 +393,7 @@ class FactoryCase(unittest.TestCase):
 
     def set_checks(self, *checks, pr="1"):
         """The checks GitHub reports on a PR: (name, bucket) or (name, bucket, actions run id)."""
-        found = [{"name": c[0], "bucket": c[1], "state": c[1].upper(),
+        found = [{"name": c[0], "bucket": c[1], "state": c[1].upper(), "description": f"{c[0]} says {c[1]}",
                   "link": f"https://github.test/o/r/actions/runs/{c[2]}/job/1" if len(c) > 2 else "https://ci.test/1"}
                  for c in checks]
         self.gh_update(lambda state: state["checks"].__setitem__(pr, found))

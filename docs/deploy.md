@@ -138,7 +138,7 @@ Two things remain true:
 - A job's app preview runs inside the container and is not published.
   Use the pull request's own preview, if your project has one.
 - Failing logs are fetched for GitHub Actions checks.
-  For other CI the builder gets the check's name and link.
+  For other CI the builder gets the check's name, what its status says, and its link.
 
 ## Troubleshooting
 
