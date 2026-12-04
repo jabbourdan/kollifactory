@@ -15,7 +15,7 @@
 - [x] 2.1 Add `factory/tests/` with a stdlib `unittest` fixture that builds a temporary git repository with a bare remote and a factory folder, and verify `python3 -m unittest discover factory/tests` runs and passes with one smoke test
 - [x] 2.2 Add stub `gh`, `claude` and Jira endpoints the fixture puts first on `PATH` or serves locally, scripted per test, and verify a test can assert the calls each stub received
 - [x] 2.3 Create `factory/bin/common.py` with config loading (defaults for every new key) and move the duplicated config and path code of `job`, `gate` and `route` into it; verify the three scripts' help output and the existing example jobs still load
-- [ ] 2.4 Add a GitHub Actions workflow that runs the test suite on pull requests to this repository and verify it passes on the branch
+- [x] 2.4 Add a GitHub Actions workflow that runs the test suite on pull requests to this repository and verify it passes on the branch
 - [x] 2.5 Exclude `factory/tests/` from the files `INSTALL.md` tells an installer to copy and verify the install instructions list still matches the repository
 
 ## 3. Publish safety
