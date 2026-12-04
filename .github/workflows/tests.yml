@@ -7,8 +7,10 @@ on:
 
 jobs:
   unittest:
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: the factory supports Python 3.9 (macOS ships it), which newer images no longer offer.
+    runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
         python: ["3.9", "3.13"]
     steps:
