@@ -35,11 +35,16 @@
     "factory/checks.sh",
     "factory/config.json"
   ],
-  "ports": { "base": 5100, "step": 10 },
-  "prices_usd_per_mtok": {
-    "claude-fable-5-2":  { "input": 10.0, "output": 50.0, "cache_write_5m": 12.5, "cache_write_1h": 20.0, "cache_read": 0.25 },
-    "claude-opus-5-5":   { "input": 4.0,  "output": 20.0, "cache_write_5m": 5.0,  "cache_write_1h": 8.0,  "cache_read": 0.20 },
-    "claude-sonnet-5-5": { "input": 2.0,  "output": 10.0, "cache_write_5m": 2.5,  "cache_write_1h": 4.0,  "cache_read": 0.20 },
-    "claude-haiku-5-5":  { "input": 0.10, "output": 0.50, "cache_write_5m": 0.125, "cache_write_1h": 0.20, "cache_read": 0.01 }
-  }
+  "forbidden_paths": [
+    ".github/workflows/*"
+  ],
+  "publish": { "max_changed_files": 200, "max_file_bytes": 1000000 },
+  "env_passthrough": [],
+  "budget": { "per_job_usd": 20.0, "per_day_usd": null },
+  "ci": { "ignore": [], "poll_seconds": 30, "grace_seconds": 90, "timeout_minutes": 60 },
+  "pr_feedback": { "enabled": true, "allowed_bots": [], "quiet_minutes": 5, "max_auto_rounds": 3 },
+  "agents": { "timeout_minutes": 60 },
+  "triggers": { "schedule_minutes": null },
+  "server": { "host": "127.0.0.1", "port": 8765 },
+  "ports": { "base": 5100, "step": 10 }
 }

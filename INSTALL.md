@@ -18,7 +18,8 @@ Stop and tell the user if any of these fail:
 
 - It's a git repo with at least one commit. A GitHub `origin` is needed only
   for remote mode; `/init-kollifactory` checks that later.
-- `claude --version` is 2.1.257 or later (the intake agent runs on Fable).
+- `claude --version` is 2.1.334 or later (the runner starts each agent headless,
+  and the intake agent runs on Fable).
 - `python3 --version` is 3.9 or later. The scripts use only the standard
   library.
 - None of the files in step 1 already exist. If one does, show the user the
@@ -41,12 +42,15 @@ Copy these files to the same paths in the project, unchanged:
 .claude/agents/reviewer-ui.md
 .claude/agents/approver.md
 factory/config.json
+factory/agent-settings.json
 factory/checks.sh
+factory/bin/run
+factory/bin/serve
 factory/bin/job
 factory/bin/gate
 factory/bin/route
 factory/bin/check
-factory/bin/with-env
+factory/bin/common.py
 factory/dashboard.html
 .env.example
 ```
@@ -56,11 +60,12 @@ factory/dashboard.html
 for f in <the paths above>; do
   mkdir -p "$(dirname "$f")" && cp "$SRC/$f" "$f"
 done
-chmod +x factory/checks.sh factory/bin/job factory/bin/gate factory/bin/route factory/bin/check factory/bin/with-env
+chmod +x factory/checks.sh factory/bin/run factory/bin/serve factory/bin/job factory/bin/gate factory/bin/route factory/bin/check
 ```
 
-Don't copy `README.md`, `DESIGN.md`, `INSTALL.md`, `LICENSE`, `examples/` or
-`docs/`. They describe the reference, not the user's project.
+Don't copy `README.md`, `DESIGN.md`, `INSTALL.md`, `LICENSE`, `examples/`,
+`docs/`, `deploy/`, `factory/tests/`, `openspec/` or `.github/`. They describe and test
+the reference, not the user's project.
 
 After copying, the three skills are available: `/init-kollifactory` (guided
 setup), `/check-kollifactory` (is everything configured?) and `/kollifactory`
@@ -125,8 +130,8 @@ Then add a short section:
 intake → spec → build → gate → review → approve, one GitHub PR per ticket. The
 factory never merges: approved PRs are marked ready for a person to merge. State is in
 `factory/jobs/` (gitignored); `factory/bin/job` is its only writer. Checks:
-`factory/checks.sh`. Dashboard: `cd factory && python3 -m http.server 8765`, then
-open http://localhost:8765/dashboard.html.
+`factory/checks.sh`. Dashboard: `factory/bin/serve`, then
+open http://127.0.0.1:8765/.
 
 Each job works in its own git worktree, a full checkout of the repo at
 `.worktrees/<job-id>` (gitignored). A tool run from the repo root that doesn't

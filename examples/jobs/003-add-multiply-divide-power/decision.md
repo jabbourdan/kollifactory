@@ -1,4 +1,10 @@
 ESCALATE
+CONFIDENCE: low
+RISK: medium | The functions are fine, but the branch cannot pass the gate as specified.
+PERFORMANCE: low | Three arithmetic functions with no loops.
+SECURITY: low | No input handling beyond numbers.
+DRIFT: medium | Meeting the spec means editing a protected test file, which the factory forbids.
+REVERSIBILITY: low | Nothing is merged, and a revert would be clean.
 
 ## Summary
 - Escalated: the builder is blocked

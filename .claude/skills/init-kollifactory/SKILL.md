@@ -77,7 +77,29 @@ In `factory/config.json` → `jira`:
   (for example `npm ci`). Leave `command` empty if the project has no app to
   run, and tell them a ready job then won't open in the browser.
 
-## 5. Verify and hand over
+## 5. Budgets, and how runs start
+
+All in `factory/config.json`. Ask, don't assume:
+
+- `budget.per_job_usd`: the most one job may spend on agents (default 20). Ask
+  what they are comfortable with per ticket. `budget.per_day_usd` caps a whole
+  day across jobs; suggest setting it when runs will start without them.
+- How runs start. `/kollifactory run` and `factory/bin/run` always work. If
+  they want more, they need the server (`factory/bin/serve`): then
+  `triggers.schedule_minutes` starts a run on an interval, and GitHub and Jira
+  can start one by webhook. Each webhook needs its secret in `.env`
+  (`KOLLIFACTORY_GITHUB_WEBHOOK_SECRET`, `KOLLIFACTORY_JIRA_WEBHOOK_SECRET`);
+  the README's Triggers section has the settings to enter on each site.
+- The dashboard is `factory/bin/serve`, on `127.0.0.1:8765`, with no login. To
+  reach it from another machine they set `KOLLIFACTORY_TOKEN` in `.env`
+  (suggest `openssl rand -hex 32`, and that they paste it themselves) and
+  follow `docs/deploy.md` in the reference; don't change `server.host` for a
+  laptop.
+- `ci.ignore`: names of checks on their pull requests that the factory should
+  not wait for. `pr_feedback.allowed_bots`: review bots whose comments the
+  factory should act on. Both empty unless they name some.
+
+## 6. Verify and hand over
 
 Run `factory/bin/check --run-checks`. Fix what it reports and run it again
 until it prints `Ready`. If something can only be fixed by the user (a token, a

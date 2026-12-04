@@ -1,4 +1,10 @@
 APPROVE
+CONFIDENCE: high
+RISK: low | The history is display-only and kept in memory.
+PERFORMANCE: low | The list is short and rendered once per calculation.
+SECURITY: low | Entries are rendered as text, so nothing typed in can run as markup.
+DRIFT: low | The change stays inside intake's scope: a history list and nothing else.
+REVERSIBILITY: low | No stored data or schema; a revert undoes it.
 
 ## Summary
 - Approved: a small change to `web/index.html` only

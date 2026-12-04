@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+"""The factory's server: the dashboard, a JSON API, a live event stream, and the triggers.
+
+Usage:
+  serve [--host HOST] [--port PORT] [--run-on-boot]
+
+Defaults come from config.json `server` (127.0.0.1:8765). Only python3's
+standard library is used.
+
+The server never changes a job itself. Every action runs factory/bin/job or
+factory/bin/run as a child, exactly as you would in a shell, and hands back
+what the script printed, so a refusal reads the same here as there.
+
+Access:
+  - On a loopback address with no KOLLIFACTORY_TOKEN, anyone on this machine
+    may use it. Requests must come from the dashboard's own page.
+  - With KOLLIFACTORY_TOKEN set, every request needs it: as
+    `Authorization: Bearer <token>`, or through the login page, which sets a
+    cookie. The server refuses to listen on any other address without one.
+  - /healthz needs no token and says nothing about jobs.
+  - /hooks/github and /hooks/jira need no token. Each needs its own secret
+    (KOLLIFACTORY_GITHUB_WEBHOOK_SECRET, KOLLIFACTORY_JIRA_WEBHOOK_SECRET) and
+    rejects everything until that secret is set.
+
+A webhook, the schedule (`triggers.schedule_minutes`) and the run button all
+do the same thing: start factory/bin/run. What a run builds is decided by the
+runner reading Jira and GitHub itself, never by what a trigger said.
+"""
+
+import hashlib
+import hmac
+import http.server
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from http import cookies
+
+sys.dont_write_bytecode = True  # no __pycache__ beside the scripts
+from common import (BIN, CONFIG, FACTORY, JOBS, active_runner, event, job_cost, load_env,  # noqa: E402
+                    now, read_events)
+
+JOB_ID = re.compile(r"\d{3}-[a-z0-9-]+")
+SHOWN = {".md", ".log", ".jsonl", ".json"}
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+GITHUB_EVENTS = {"check_run", "check_suite", "status", "workflow_run", "pull_request", "pull_request_review",
+                 "pull_request_review_comment", "issue_comment"}
+QUEUE_TTL = 15       # seconds a queue reading is reused; each one asks Jira
+TAIL_EVERY = 0.5     # seconds between looks at the log files for the live stream
+ACTIONS = {"feedback", "reject", "answer", "budget", "preview"}
+LOGIN_PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kollifactory</title>
+<style>body{font:16px system-ui;display:grid;place-items:center;min-height:100vh;margin:0;background:#111;color:#eee}
+form{display:grid;gap:12px;width:min(320px,90vw)}input,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #555}
+button{background:#eee;color:#111;cursor:pointer}p{color:#f88;margin:0;min-height:1.2em}</style>
+<form method="post" action="/login"><label for="t">Operator token</label>
+<input id="t" name="token" type="password" autocomplete="current-password" autofocus required>
+<button>Open the dashboard</button><p>%s</p></form>"""
+
+
+def token():
+    return os.environ.get("KOLLIFACTORY_TOKEN") or ""
+
+
+def session():
+    """The login cookie's value: derived from the token, so it is never the token itself."""
+    return hashlib.sha256(("kollifactory-session:" + token()).encode()).hexdigest()
+
+
+def same(a, b):
+    return hmac.compare_digest(a.encode(), b.encode())
+
+
+def script(name, *args, stdin=None, source="dashboard"):
+    res = subprocess.run([str(BIN / name), *args], input=stdin, capture_output=True, text=True,
+                         env=dict(os.environ, KOLLIFACTORY_SOURCE=source))
+    return res.returncode, (res.stdout + res.stderr).strip()
+
+
+def nudge(trigger, ticket=None):
+    """Start a run. If one is active it is told to look for new work instead, and this one exits."""
+    JOBS.mkdir(parents=True, exist_ok=True)
+    with open(JOBS / "run.log", "a") as log:
+        log.write(f"\n--- {now()} run started by {trigger}{' for ' + ticket if ticket else ''}\n")
+        log.flush()
+        subprocess.Popen([str(BIN / "run"), "--trigger", trigger, *([ticket] if ticket else [])],
+                         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+# ---- what the API returns ----------------------------------------------------
+
+
+def job_ids():
+    if not JOBS.exists():
+        return []
+    return sorted(p.name for p in JOBS.iterdir() if JOB_ID.fullmatch(p.name) and (p / "job.json").exists())
+
+
+def job_view(job_id):
+    """job.json plus what the event log adds: live cost, running agents, the last CI answer."""
+    job = json.loads((JOBS / job_id / "job.json").read_text())
+    events = read_events(job_id)
+    if any(e["type"] == "agent.finished" for e in events):
+        job["cost_usd"] = round(job_cost(job_id), 2)
+    done = {(e["agent"], e["round"], e["attempt"]) for e in events if e["type"] in ("agent.finished", "agent.stopped")}
+    job["running"] = [{k: e.get(k) for k in ("agent", "round", "attempt", "model", "output", "ts")}
+                      for e in events if e["type"] == "agent.started"
+                      and (e["agent"], e["round"], e["attempt"]) not in done] if active_runner() else []
+    ci = [e for e in events if e["type"] == "ci"]
+    job["ci"] = {k: ci[-1].get(k) for k in ("verdict", "failed", "pending", "round")} if ci else None
+    job["has_events"] = bool(events)
+    return job
+
+
+_queue = {"at": 0.0, "rows": [], "error": None}
+_queue_lock = threading.Lock()
+
+
+def queue():
+    """The ticket queue, read at most every QUEUE_TTL seconds."""
+    with _queue_lock:
+        if time.time() - _queue["at"] > QUEUE_TTL:
+            code, out = script("job", "queue", "--json", source="server")
+            try:
+                _queue.update(at=time.time(), rows=json.loads(out) if code == 0 else [],
+                              error=None if code == 0 else out.removeprefix("job: "))
+            except ValueError:
+                _queue.update(at=time.time(), rows=[], error=out[:300])
+        return _queue["rows"], _queue["error"]
+
+
+def state():
+    rows, error = queue()
+    return {"now": now(), "run": active_runner(), "jobs": [job_view(j) for j in job_ids()],
+            "queue": rows, "queue_error": error,
+            "config": {"concurrency": CONFIG["concurrency"], "max_rounds": CONFIG["max_rounds"],
+                       "mode": CONFIG.get("mode", "remote"), "budget": CONFIG["budget"]}}
+
+
+def job_file(job_id, path):
+    """A file inside one job's folder, or None. Nothing outside factory/jobs/<id>/ is ever served."""
+    if not JOB_ID.fullmatch(job_id or "") or not path:
+        return None
+    root = (JOBS / job_id).resolve()
+    target = (root / path).resolve()
+    if root not in target.parents or not target.is_file() or target.suffix not in SHOWN:
+        return None
+    return target
+
+
+def job_files(job_id):
+    root = JOBS / job_id
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*")
+                  if p.is_file() and p.suffix in SHOWN and not p.name.startswith("."))
+
+
+# ---- the live stream ---------------------------------------------------------
+
+
+def logs():
+    """Every event log by its name in the stream cursor: a job id, or `factory`."""
+    found = {j: JOBS / j / "events.jsonl" for j in job_ids()}
+    found["factory"] = JOBS / "factory.jsonl"
+    return {name: path for name, path in found.items() if path.exists()}
+
+
+def parse_cursor(text):
+    """`name:offset,name:offset` from Last-Event-ID, as a dict. Unreadable parts are dropped."""
+    cursor = {}
+    for part in (text or "").split(","):
+        name, _, offset = part.rpartition(":")
+        if name and offset.isdigit():
+            cursor[name] = int(offset)
+    return cursor
+
+
+def new_lines(path, offset):
+    """Whole lines appended to `path` since `offset`, and the offset after them."""
+    with open(path, "rb") as f:
+        f.seek(offset)
+        data = f.read()
+    end = data.rfind(b"\n") + 1  # a line still being written waits for the next look
+    return data[:end].decode(errors="replace").splitlines(), offset + end
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "Kollifactory"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    # ---- plumbing ------------------------------------------------------------
+
+    def send(self, status, body, kind="application/json", headers=()):
+        raw = body if isinstance(body, bytes) else (
+            json.dumps(body) if kind == "application/json" else body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind + ("; charset=utf-8" if "text" in kind or "json" in kind else ""))
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def error(self, status, message):
+        self.send(status, {"ok": False, "message": message})
+
+    def body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(length) if length else b""
+
+    def authed(self):
+        if not token():
+            return True
+        bearer = self.headers.get("Authorization", "")
+        if bearer.startswith("Bearer ") and same(bearer[7:].strip(), token()):
+            return True
+        jar = cookies.SimpleCookie(self.headers.get("Cookie", ""))
+        return "kf_session" in jar and same(jar["kf_session"].value, session())
+
+    def host_ok(self):
+        """Without a token only this machine may ask, by a loopback name (a rebinding page uses another)."""
+        if token():
+            return True
+        host = self.headers.get("Host", "").rsplit(":", 1)[0].strip("[]")
+        return host in LOOPBACK
+
+    def from_our_page(self):
+        """A state-changing request must come from the dashboard itself, or carry the token as a header."""
+        bearer = self.headers.get("Authorization", "")
+        if token() and bearer.startswith("Bearer ") and same(bearer[7:].strip(), token()):
+            return True
+        origin = self.headers.get("Origin")
+        if origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
+            return False
+        return self.headers.get("X-Kollifactory") == "1"  # a header no other site's page can add
+
+    # ---- GET -----------------------------------------------------------------
+
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(url.query)
+        parts = [urllib.parse.unquote(p) for p in url.path.strip("/").split("/") if p]
+        if parts == ["healthz"]:
+            return self.send(200, {"ok": True, "runner": bool(active_runner())})
+        if not self.host_ok():
+            return self.error(403, "this server answers only on its loopback address")
+        if parts == ["login"]:
+            return self.send(200, LOGIN_PAGE % "", "text/html")
+        if not self.authed():
+            if parts[:1] == ["api"]:
+                return self.error(401, "the operator token is required")
+            return self.send(303, b"", "text/plain", [("Location", "/login")])
+        if parts in ([], ["dashboard.html"]):
+            return self.send(200, (FACTORY / "dashboard.html").read_bytes(), "text/html")
+        if parts == ["api", "state"]:
+            return self.send(200, state())
+        if parts == ["api", "stream"]:
+            return self.stream_events()
+        if len(parts) >= 4 and parts[:2] == ["api", "jobs"]:
+            job_id, what = parts[2], parts[3]
+            if not JOB_ID.fullmatch(job_id) or not (JOBS / job_id / "job.json").exists():
+                return self.error(404, f"no job {job_id}")
+            if what == "events":
+                after = int(query.get("after", ["0"])[0]) if query.get("after", ["0"])[0].isdigit() else 0
+                return self.send(200, read_events(job_id)[after:])
+            if what == "files":
+                return self.send(200, job_files(job_id))
+            path = job_file(job_id, query.get("path", [""])[0])
+            if what in ("file", "output") and path is None:
+                return self.error(404, "no such file in this job's folder")
+            if what == "file":
+                return self.send(200, path.read_bytes(), "text/plain")
+            if what == "output":
+                return self.stream_file(path)
+        self.error(404, "not found")
+
+    def start_stream(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")  # tell a proxy in front not to hold events back
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+    def stream_events(self):
+        """Server-sent events: every new line of every event log. `id` is a cursor a client can resume from."""
+        given = self.headers.get("Last-Event-ID")
+        cursor = parse_cursor(given)
+        if given is None:  # a first connection starts from now; a reconnection from where it left off
+            cursor = {name: path.stat().st_size for name, path in logs().items()}
+        self.start_stream()
+        beat = time.time()
+        try:
+            while True:
+                sent = False
+                for name, path in logs().items():
+                    lines, cursor[name] = new_lines(path, cursor.get(name, 0))
+                    for line in lines:
+                        mark = ",".join(f"{k}:{v}" for k, v in sorted(cursor.items()))
+                        self.wfile.write(f"id: {mark}\ndata: {line}\n\n".encode())
+                        sent = True
+                if sent:
+                    self.wfile.flush()
+                elif time.time() - beat > 15:
+                    beat = time.time()
+                    self.wfile.write(b": still here\n\n")
+                    self.wfile.flush()
+                time.sleep(TAIL_EVERY)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    def stream_file(self, path):
+        """One agent's saved output, line by line, following it while the agent is still writing."""
+        self.start_stream()
+        offset, idle = 0, 0.0
+        try:
+            while idle < 1800:
+                lines, offset = new_lines(path, offset)
+                for line in lines:
+                    self.wfile.write(f"data: {line}\n\n".encode())
+                if lines:
+                    idle = 0.0
+                    self.wfile.flush()
+                    if any('"result"' in line and '"type"' in line and "total_cost_usd" in line for line in lines):
+                        break  # the run's last line
+                else:
+                    idle += TAIL_EVERY
+                    if not active_runner():
+                        break  # nothing can be writing to it any more
+                time.sleep(TAIL_EVERY)
+            self.wfile.write(b"event: end\ndata: {}\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    # ---- POST ----------------------------------------------------------------
+
+    def do_POST(self):
+        url = urllib.parse.urlsplit(self.path)
+        parts = [urllib.parse.unquote(p) for p in url.path.strip("/").split("/") if p]
+        raw = self.body()
+        if parts[:1] == ["hooks"] and len(parts) == 2:
+            return self.webhook(parts[1], raw)
+        if not self.host_ok():
+            return self.error(403, "this server answers only on its loopback address")
+        if parts == ["login"]:
+            given = urllib.parse.parse_qs(raw.decode(errors="replace")).get("token", [""])[0]
+            if not token() or not same(given, token()):
+                return self.send(401, LOGIN_PAGE % "That is not the operator token.", "text/html")
+            secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+            return self.send(303, b"", "text/plain", [
+                ("Location", "/"),
+                ("Set-Cookie", f"kf_session={session()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000{secure}")])
+        if not self.authed():
+            return self.error(401, "the operator token is required")
+        if not self.from_our_page():
+            return self.error(403, "this request did not come from the dashboard")
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            return self.error(400, "the request body is not JSON")
+        if parts == ["api", "run"]:
+            ticket = str(data.get("ticket") or "").strip().upper()
+            if ticket and not re.fullmatch(r"[A-Z][A-Z0-9_]*-\d+", ticket):
+                return self.error(400, f"{ticket!r} is not a ticket key")
+            was = active_runner()
+            nudge("dashboard" if self.headers.get("X-Kollifactory") else "api", ticket or None)
+            return self.send(200, {"ok": True, "message": "A run is active; it will look for new work before it "
+                                   "exits." if was else f"Run started{' for ' + ticket if ticket else ''}."})
+        if parts == ["api", "stop"]:
+            code, out = script("run", "--stop")
+            return self.send(200 if code == 0 else 409, {"ok": code == 0, "message": out})
+        if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] in ACTIONS:
+            return self.action(parts[2], parts[3], data)
+        self.error(404, "not found")
+
+    def action(self, job_id, what, data):
+        """One operator action, through the same script the command line uses."""
+        if not JOB_ID.fullmatch(job_id) or not (JOBS / job_id / "job.json").exists():
+            return self.error(404, f"no job {job_id}")
+        text = str(data.get("text") or "")
+        if what == "budget":
+            code, out = script("job", "budget", job_id, str(data.get("usd")))
+        elif what == "preview":
+            if data.get("action") not in ("start", "stop"):
+                return self.error(400, "action must be start or stop")
+            code, out = script("job", "preview", job_id, data["action"])
+        else:
+            code, out = script("job", what, job_id, stdin=text)
+        out = out.removeprefix("job: ")
+        if code == 0 and what in ("feedback", "answer"):
+            # The job has work again: start the run that does it.
+            nudge("dashboard", json.loads((JOBS / job_id / "job.json").read_text())["issue"])
+        _queue["at"] = 0  # the queue changed
+        self.send(200 if code == 0 else 409, {"ok": code == 0, "message": out})
+
+    # ---- webhooks ------------------------------------------------------------
+
+    def webhook(self, source, raw):
+        """A delivery from GitHub or Jira. It proves who sent it and then only starts a run."""
+        if source not in ("github", "jira"):
+            return self.error(404, "not found")
+        secret = os.environ.get(f"KOLLIFACTORY_{source.upper()}_WEBHOOK_SECRET") or ""
+        if not secret:
+            return self.error(403, f"the {source} webhook is not configured: set "
+                                   f"KOLLIFACTORY_{source.upper()}_WEBHOOK_SECRET")
+        signed = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        if source == "github":
+            ok = same(self.headers.get("X-Hub-Signature-256", ""), signed)
+        else:  # Jira signs like GitHub when a webhook has a secret; an Automation rule sends a header instead
+            bearer = self.headers.get("Authorization", "")
+            ok = (same(self.headers.get("X-Hub-Signature", ""), signed)
+                  or same(self.headers.get("X-Kollifactory-Secret", ""), secret)
+                  or (bearer.startswith("Bearer ") and same(bearer[7:].strip(), secret)))
+        kind = self.headers.get("X-GitHub-Event") if source == "github" else "jira"
+        if not ok:
+            event(None, "webhook.rejected", source=source, what=kind, reason="bad signature or secret",
+                  remote=self.client_address[0])
+            return self.error(401, "the signature or secret does not match")
+        starts = source == "jira" or kind in GITHUB_EVENTS
+        event(None, "webhook.accepted", source=source, what=kind, run=starts,
+              delivery=self.headers.get("X-GitHub-Delivery") or self.headers.get("X-Atlassian-Webhook-Identifier"))
+        if starts:
+            nudge(source)
+        self.send(200, {"ok": True, "message": "run started" if starts else f"nothing to do for {kind}"})
+
+
+def schedule(minutes):
+    """Start a run every `minutes`. A run with nothing to do starts no agent and exits."""
+    while True:
+        time.sleep(minutes * 60)
+        nudge("schedule")
+
+
+def unfinished():
+    for job_id in job_ids():
+        stage = json.loads((JOBS / job_id / "job.json").read_text())["stage"]
+        if stage not in {"ready", "merged", "rejected", "needs-info", "needs-human"}:
+            return True
+    return False
+
+
+def main(argv):
+    if argv and argv[0] in {"-h", "--help"}:
+        print(__doc__.strip())
+        return 0
+    load_env()
+    host, port, on_boot = CONFIG["server"]["host"], CONFIG["server"]["port"], False
+    args = list(argv)
+    while args:
+        arg = args.pop(0)
+        if arg == "--host" and args:
+            host = args.pop(0)
+        elif arg == "--port" and args and args[0].isdigit():
+            port = int(args.pop(0))
+        elif arg == "--run-on-boot":
+            on_boot = True
+        else:
+            print(f"serve: bad arguments: {' '.join(argv)}\n\n{__doc__.strip()}", file=sys.stderr)
+            return 2
+    if host not in LOOPBACK and not token():
+        print(f"serve: refusing to listen on {host} without an operator token. Set KOLLIFACTORY_TOKEN "
+              f"(in the environment or .env), or use --host 127.0.0.1.", file=sys.stderr)
+        return 1
+    http.server.ThreadingHTTPServer.daemon_threads = True
+    server = http.server.ThreadingHTTPServer((host, port), Handler)
+    print(f"Kollifactory dashboard: http://{host}:{server.server_address[1]}/"
+          + ("  (operator token required)" if token() else ""), flush=True)
+    minutes = CONFIG["triggers"]["schedule_minutes"]
+    if minutes:
+        threading.Thread(target=schedule, args=(minutes,), daemon=True).start()
+    if on_boot and unfinished():
+        nudge("boot")  # a restart left jobs mid-way: carry on with them
+
+    def stop(*_):
+        # Take the runner down with the server, so a stop leaves no agents behind. Jobs stay resumable.
+        threading.Thread(target=lambda: (script("run", "--stop", source="server"), server.shutdown()),
+                         daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
