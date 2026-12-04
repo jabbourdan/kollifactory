@@ -241,7 +241,8 @@ class FactoryCase(unittest.TestCase):
             "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
             "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
         }
-        self.git("init", "-q", "--bare", str(self.remote), cwd=self.tmp)
+        # -b main: git's own default branch differs from machine to machine, and a clone follows the remote's HEAD
+        self.git("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=self.tmp)
         self.git("init", "-q", "-b", "main", str(self.repo), cwd=self.tmp)
         for item in COPY:
             src, dst = SRC / item, self.repo / item

@@ -4,10 +4,12 @@ import importlib.util
 import json
 import re
 import subprocess
+import sys
 import unittest
 
 from harness import SRC
 
+sys.dont_write_bytecode = True  # like the scripts: no __pycache__ beside them
 spec = importlib.util.spec_from_file_location("common", SRC / "factory/bin/common.py")
 common = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(common)

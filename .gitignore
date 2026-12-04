@@ -2,3 +2,4 @@
 /.worktrees/
 /.env
 /deploy/.env
+__pycache__/
