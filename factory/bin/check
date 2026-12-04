@@ -5,6 +5,7 @@ Usage:
   check                 check config, budgets, triggers, the server, Claude Code, credentials, Jira,
                         git/GitHub and the project's files
   check --run-checks    also run factory/checks.sh on the current checkout (can be slow)
+  check --host HOST     the address the server will be started on, when that is not server.host
 
 Prints one line per check: `ok`, `warn` (works, but worth knowing) or `FAIL`
 (the factory can't run until it's fixed), each FAIL and warn with its fix.
@@ -132,7 +133,7 @@ def check_files(config, run_checks):
     return True
 
 
-def check_settings(config):
+def check_settings(config, host=None):
     """Budgets, triggers and the server: values that would only fail later, when nobody is watching."""
     section("Budgets, triggers and the server")
     number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -171,7 +172,7 @@ def check_settings(config):
              "remove it from env_passthrough in factory/config.json")
 
     token = os.environ.get("KOLLIFACTORY_TOKEN") or ""
-    host = config["server"]["host"]
+    host = host or config["server"]["host"]
     if host in ("127.0.0.1", "localhost", "::1"):
         ok(f"the dashboard listens on {host}: this machine only" + (", with the operator token" if token else ""))
     elif token:
@@ -308,6 +309,10 @@ def main(argv):
     if argv and argv[0] in {"-h", "--help"}:
         print(__doc__.strip())
         return 0
+    host = None
+    if "--host" in argv[:-1]:
+        at = argv.index("--host")
+        host, argv = argv[at + 1], argv[:at] + argv[at + 2:]
     if any(a != "--run-checks" for a in argv):
         print(f"check: bad arguments: {' '.join(argv)}\n\n{__doc__.strip()}", file=sys.stderr)
         return 2
@@ -315,7 +320,7 @@ def main(argv):
     load_env()
     config = check_config()
     if config:
-        check_settings(config)
+        check_settings(config, host)
         check_claude()
         if check_files(config, "--run-checks" in argv):
             check_git(config)

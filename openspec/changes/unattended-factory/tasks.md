@@ -135,13 +135,13 @@
 - [x] 14.4 Add `deploy.track_base` so the runner fast-forwards the main checkout at the start of a run, and verify a config change merged to the base is used by the next run
 - [x] 14.5 Make `serve` nudge a run on boot when a job is unfinished and stop the runner on a stop signal; verify a container restarted mid-build continues the job and exits within its stop timeout
 - [x] 14.6 Extend `factory/bin/check`, `init-kollifactory` and `check-kollifactory` for the server, trigger, budget and deploy settings; verify a misconfigured value produces a FAIL with its fix
-- [ ] 14.7 Write `docs/deploy.md` and link it from `README.md` and `INSTALL.md`; verify by following it on a fresh machine until a labeled ticket yields a draft PR
+- [x] 14.7 Write `docs/deploy.md` and link it from `README.md` and `INSTALL.md`; verify by following it on a fresh machine until a labeled ticket yields a draft PR
 
 ## 15. Integration
 
 - [ ] 15.1 On a test repository with real CI, run one ticket from a Jira webhook to `ready` in the container and verify publish checks, merge-confidence status, CI wait and the timeline all appear
-- [ ] 15.2 On the same deployment, leave a review comment as a collaborator and verify the fix, the threaded reply and the return to `ready`
-- [ ] 15.3 Run the same ticket flow on a laptop with `/kollifactory run` and no container, and verify the result matches
+- [x] 15.2 On the same deployment, leave a review comment as a collaborator and verify the fix, the threaded reply and the return to `ready`
+- [x] 15.3 Run the same ticket flow on a laptop with `/kollifactory run` and no container, and verify the result matches
 - [x] 15.4 Bring `DESIGN.md` fully in line with the shipped system, including the stale GitHub-issues and merge sections, and verify no statement contradicts `README.md`
 - [x] 15.5 Run `openspec validate unattended-factory --strict` and verify it passes
 

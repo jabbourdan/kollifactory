@@ -559,9 +559,14 @@ def require(cond, msg):
         raise Refused(msg)
 
 
+_overwritten = []  # (decision.md, what it said before an escalation wrote it), put back if the command is refused
+
+
 def escalate(job, why):
     """Write decision.md for an escalation the approver didn't make."""
-    (job_dir(job["id"]) / "decision.md").write_text(f"ESCALATE\n\n## Why\n{why}\n")
+    path = job_dir(job["id"]) / "decision.md"
+    _overwritten.append((path, path.read_text() if path.exists() else None))
+    path.write_text(f"ESCALATE\n\n## Why\n{why}\n")
 
 
 def git(job, *args, check=True):
@@ -1008,6 +1013,10 @@ def cmd_ready(job):
         save(advance(job, "finalizing"))
     if job["stage"] != "finalizing":
         raise Refused(f"{job['id']} is in {job['stage']}, not approve or finalizing")
+    decision = job_dir(job["id"]) / "decision.md"
+    found, problem = assessment(decision)
+    require(first_line(decision) == "APPROVE" and found,
+            f"decision.md is not an approval with its assessment: {problem or 'it does not start with APPROVE'}")
     if not is_local(job) and is_merged(job):
         save(advance(sync(job), "merged"))
         print(f"{job['id']}: PR #{job['pr']} was already merged")
@@ -1034,7 +1043,6 @@ def cmd_ready(job):
         except Refused as e:
             return fail(f"The push failed:\n\n```\n{e}\n```")
         try:
-            found, _ = assessment(job_dir(job["id"]) / "decision.md")
             publish_confidence(job, "success", f"Approved. Merge confidence: {found['confidence']}")
         except Refused as e:
             return fail(f"The `{STATUS_CONTEXT}` commit status could not be published:\n\n```\n{e}\n```")
@@ -1488,6 +1496,11 @@ def main(argv):
         else:
             die(f"bad arguments: {' '.join(argv)}\n\n{__doc__.strip()}")
     except Refused as e:
+        # A refused command changes nothing. An escalation writes decision.md before the move to needs-human, and
+        # that move can fail (GitHub is unreachable). The job then stays in its stage, so it must keep the decision
+        # that stage reads: the next run would otherwise find an escalation where the approval was.
+        for path, before in reversed(_overwritten):
+            path.write_text(before) if before is not None else path.unlink()
         # A refusal is part of the job's history: what was tried, and why it didn't happen.
         for job_id in dict.fromkeys(_touched):
             event(job_id, "refused", command=cmd, stage=args[1] if cmd == "advance" else None,

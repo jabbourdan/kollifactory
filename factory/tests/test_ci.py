@@ -93,6 +93,22 @@ class CI(FactoryCase):
         self.assertIn("did not finish within 0.05 minutes: deploy-preview", decision)
         self.assertTrue(self.ci_md().startswith("CI: TIMEOUT\n"))
 
+    def test_github_failing_after_the_approval_costs_nothing_the_next_run_finishes_the_job(self):
+        self.set_checks(("test", "pass"))
+        self.claude_rules(HAPPY[:-1] + [{**HAPPY[-1], "sleep": 1.5}])
+        runner = self.spawn("run")
+        self.wait_for(lambda: any(e["agent"] == "approver" for e in self.events(JOB, "agent.started")),
+                      seconds=60, what="the approver to start")
+        self.gh_update(lambda state: state.__setitem__("down", True))
+        runner.wait(60)
+        self.assertIn(self.job(JOB)["stage"], ("approve", "finalizing"))
+        decision = (self.job_dir(JOB) / "decision.md").read_text()
+        self.assertTrue(decision.startswith("APPROVE\n"), "the approval was overwritten:\n" + decision[:300])
+        self.gh_update(lambda state: state.pop("down"))
+        self.bin("run")
+        self.assertEqual(self.job(JOB)["stage"], "ready")
+        self.assertFalse(self.pr()["draft"])
+
 
 class ReviewedCommit(FactoryCase):
     config = {"mode": "remote", "ci": {"poll_seconds": 0.2, "grace_seconds": 0, "timeout_minutes": 5}}

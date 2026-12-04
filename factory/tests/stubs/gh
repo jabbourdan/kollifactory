@@ -11,6 +11,7 @@ State:
   checks    {"<n>": [{name, state, bucket, link}, ...]}
   logs      {"<actions run id>": "<what `gh run view --log-failed` prints>"}
   api       {"<METHOD> <path>": <json the call returns>}   scripted `gh api` reads
+  down      true: every command fails, the way gh does when it cannot reach the repository
 """
 
 import fcntl
@@ -56,6 +57,9 @@ def pick(pr, fields):
 
 def handle(argv, state):
     prs = state["prs"]
+    if state.get("down"):
+        print("GraphQL: Could not resolve to a Repository with the name 'owner/repo'. (repository)", file=sys.stderr)
+        sys.exit(1)
     if argv[:2] == ["pr", "create"]:
         number = str(len(prs) + 1)
         prs[number] = {"number": int(number), "url": f"https://github.test/pr/{number}",

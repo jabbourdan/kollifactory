@@ -38,7 +38,7 @@ fi
 
 # The same check you run by hand, including the project's checks on the base branch. A fresh
 # worktree can only pass them if this image has the project's toolchain.
-if ! factory/bin/check --run-checks; then
+if ! factory/bin/check --run-checks --host 0.0.0.0; then
   echo "kollifactory: not started. Fix what the check above lists as FAIL, then start again." >&2
   exit 1
 fi

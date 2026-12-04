@@ -167,6 +167,12 @@ class Check(FactoryCase):
         self.assertIn("ok    the dashboard listens on 0.0.0.0 and requires the operator token", out)
         self.assertIn("ok    the Github webhook accepts signed deliveries at /hooks/github", out)
 
+    def test_it_reports_the_address_the_server_is_started_on_not_only_the_configured_one(self):
+        out = self.bin("check", "--host", "0.0.0.0", check=False,
+                       env={"KOLLIFACTORY_TOKEN": "operator-token-0123456789"}).stdout
+        self.assertIn("ok    the dashboard listens on 0.0.0.0 and requires the operator token", out)
+        self.assertNotIn("this machine only", out)
+
 
 class Recipe(unittest.TestCase):
     def test_the_recipe_bakes_in_no_credential_and_publishes_only_the_proxy(self):
